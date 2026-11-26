@@ -41,6 +41,7 @@ import { irpfService, type FaturamentoAnual, type FaturamentoPorEmpresa } from '
 import { CurrencyDollarIcon, CalendarIcon, ChevronLeftIcon, ChevronRightIcon, NoSymbolIcon, CheckCircleIcon } from '@heroicons/react/24/outline';
 import { Menu, Transition } from '@headlessui/react';
 import ExcelJS from 'exceljs';
+import { exibirBeneficios, nomeExibicaoBeneficio, useNomesExibicaoBeneficio } from '../utils/beneficioExibicao';
 import jsPDF from 'jspdf';
 
 /** Prefixo fixo do caminho de rede; o usuário informa apenas o nome da pasta após este caminho. */
@@ -430,6 +431,8 @@ const paraNumero = (texto: string): number => {
 const paraTextoInput = (n: number): string => (n === 0 ? '0' : String(round2(n)));
 
 const Clientes: React.FC = () => {
+  // Benefícios aparecem pelo nome de exibição (ex.: COMPETE ATACADISTA); o dado gravado é o nome oficial.
+  useNomesExibicaoBeneficio();
   const { clientes, loadClientes, createCliente, updateClienteById, deleteClienteById, loading, error, clearError } = useClientes();
   const toast = useToast();
 
@@ -1405,7 +1408,7 @@ const Clientes: React.FC = () => {
           displayUppercase((cliente as any).telefone, '-'),
           displayUppercase((cliente as any).endereco, '-'),
           displayUppercase((cliente as any).regime_tributario, '-'),
-          displayUppercase((cliente as any).beneficios_fiscais, '-'),
+          displayUppercase(exibirBeneficios((cliente as any).beneficios_fiscais), '-'),
           cnaePrincipal || '-',
           cnaePrincipalText || '-',
           atividadesSecundarias.length || 0,
@@ -5017,7 +5020,9 @@ const Clientes: React.FC = () => {
                         };
                         // Adiciona um benefício digitado no input (para tipos novos que ainda não existem).
                         const adicionar = async () => {
-                          const novo = novoBeneficioInput.trim().toUpperCase();
+                          const digitado = novoBeneficioInput.trim().toUpperCase();
+                          // Quem digita o nome de exibição (ex.: COMPETE ATACADISTA) está escolhendo o tipo oficial.
+                          const novo = tiposBeneficioDistintos.find(t => nomeExibicaoBeneficio(t).toUpperCase() === digitado) ?? digitado;
                           if (!novo) return;
                           if (lista.map(b => b.toUpperCase()).includes(novo)) {
                             toast.warning('Este benefício já está cadastrado.');
@@ -5042,16 +5047,16 @@ const Clientes: React.FC = () => {
                         const termo = novoBeneficioInput.trim().toUpperCase();
                         const jaTem = lista.map(b => b.toUpperCase());
                         const disponiveis = tiposBeneficioDistintos.filter(
-                          t => !jaTem.includes(t) && (termo === '' || t.includes(termo))
+                          t => !jaTem.includes(t) && (termo === '' || t.includes(termo) || nomeExibicaoBeneficio(t).toUpperCase().includes(termo))
                         );
                         // Se o texto digitado já corresponde exatamente a um tipo existente, não precisa do botão "criar novo".
-                        const termoJaExiste = termo !== '' && tiposBeneficioDistintos.includes(termo);
+                        const termoJaExiste = termo !== '' && tiposBeneficioDistintos.some(t => t === termo || nomeExibicaoBeneficio(t).toUpperCase() === termo);
                         return (
                           <div className="rounded-lg bg-slate-50 border border-slate-200 p-2 space-y-2">
                             <div className="flex flex-wrap gap-1 min-h-[24px] items-center">
                               {lista.length > 0 ? lista.map((b, i) => (
-                                <span key={i} className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-100 text-emerald-700 rounded text-xs font-medium uppercase">
-                                  {b}
+                                <span key={i} className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-100 text-emerald-700 rounded text-xs font-medium uppercase" title={b}>
+                                  {nomeExibicaoBeneficio(b)}
                                   <button
                                     type="button"
                                     onClick={() => remover(i)}
@@ -5098,10 +5103,10 @@ const Clientes: React.FC = () => {
                                       type="button"
                                       onClick={() => { adicionarTipo(t); setNovoBeneficioInput(''); }}
                                       className="inline-flex items-center gap-1 px-2 py-0.5 bg-white border border-emerald-300 text-emerald-700 rounded text-xs font-medium uppercase hover:bg-emerald-600 hover:text-white hover:border-emerald-600 transition-colors"
-                                      title={`Adicionar ${t}`}
+                                      title={`Adicionar ${nomeExibicaoBeneficio(t)}${nomeExibicaoBeneficio(t) !== t ? ` (${t})` : ''}`}
                                     >
                                       <PlusIcon className="h-3 w-3" />
-                                      {t}
+                                      {nomeExibicaoBeneficio(t)}
                                     </button>
                                   ))}
                                 </div>
@@ -5535,7 +5540,7 @@ const Clientes: React.FC = () => {
                 >
                   <option value="todos">TODOS</option>
                   {tiposBeneficioDistintos.map((t) => (
-                    <option key={t} value={t}>{t}</option>
+                    <option key={t} value={t}>{nomeExibicaoBeneficio(t)}</option>
                   ))}
                 </select>
                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
@@ -6623,8 +6628,8 @@ const Clientes: React.FC = () => {
                           {(cliente as any).beneficios_fiscais ? (
                             <div className="flex flex-wrap gap-1">
                               {String((cliente as any).beneficios_fiscais).split(',').map((b: string, i: number) => (
-                                <span key={i} className="px-2 py-0.5 bg-emerald-100 text-emerald-700 rounded text-xs font-medium uppercase">
-                                  {b.trim()}
+                                <span key={i} className="px-2 py-0.5 bg-emerald-100 text-emerald-700 rounded text-xs font-medium uppercase" title={b.trim()}>
+                                  {nomeExibicaoBeneficio(b)}
                                 </span>
                               ))}
                             </div>

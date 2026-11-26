@@ -1,10 +1,11 @@
 import React, { useState, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { CloudArrowUpIcon, TrashIcon, MagnifyingGlassIcon, DocumentTextIcon, XMarkIcon, ArrowsRightLeftIcon } from '@heroicons/react/24/outline';
+import { CloudArrowUpIcon, TrashIcon, MagnifyingGlassIcon, DocumentTextIcon, XMarkIcon, ArrowsRightLeftIcon, ArrowPathIcon } from '@heroicons/react/24/outline';
 import { beneficiosService } from '../services/beneficios';
-import type { ComparacaoItem, PaginatedResponse } from '../services/beneficios';
+import type { ComparacaoItem, PaginatedResponse, AlteracaoBeneficio } from '../services/beneficios';
 import FontePlanilha from '../components/Beneficios/FontePlanilha';
 import ReoaTab from '../components/Beneficios/ReoaTab';
+import { exibirBeneficios, useNomesExibicaoBeneficio } from '../utils/beneficioExibicao';
 
 const formatDate = (value: string | null) => {
   if (!value) return '—';
@@ -174,6 +175,7 @@ interface BeneficioTabProps {
 }
 
 const BeneficioTab: React.FC<BeneficioTabProps> = ({ columns, importar, listar, comparar, limpar, accentColor, fonte }) => {
+  useNomesExibicaoBeneficio();
   const [data, setData] = useState<any[]>([]);
   const [pagination, setPagination] = useState({ page: 1, limit: 50, total: 0, totalPages: 0 });
   const [loading, setLoading] = useState(false);
@@ -193,6 +195,12 @@ const BeneficioTab: React.FC<BeneficioTabProps> = ({ columns, importar, listar, 
   const [compBusca, setCompBusca] = useState('');
   const [compVisible, setCompVisible] = useState(false);
   const [compLoaded, setCompLoaded] = useState(false);
+  const [oneclickErro, setOneclickErro] = useState<string | null>(null);
+  const [oneclickAviso, setOneclickAviso] = useState<string | null>(null);
+
+  // Atualizar todos (cadastro ← planilha): primeiro a prévia, depois a confirmação
+  const [previa, setPrevia] = useState<AlteracaoBeneficio[] | null>(null);
+  const [sincronizando, setSincronizando] = useState(false);
 
   // Confirmar exclusão
   const [confirmLimpar, setConfirmLimpar] = useState(false);
@@ -253,10 +261,34 @@ const BeneficioTab: React.FC<BeneficioTabProps> = ({ columns, importar, listar, 
     setCompLoading(true);
     try {
       const result = await comparar(page, 50, compBusca || undefined);
-      setCompData(result.items || []); setCompPag(result.pagination); setCompLoaded(true); setCompVisible(true);
+      setCompData(result.items || []); setCompPag(result.pagination); setOneclickErro(result.oneclickErro ?? null); setOneclickAviso(result.oneclickAviso ?? null); setCompLoaded(true); setCompVisible(true);
     } catch (error: any) { setMessage({ type: 'error', text: error?.message || 'Erro na comparação.' }); }
     finally { setCompLoading(false); }
   }, [compBusca, comparar]);
+
+  const abrirPrevia = async () => {
+    setSincronizando(true);
+    try {
+      const r = await beneficiosService.previaSincronizacao(fonte.programa);
+      setPrevia(r.alteracoes);
+    } catch (error: any) {
+      setMessage({ type: 'error', text: error?.response?.data?.error || error?.message || 'Erro ao calcular as alterações.' });
+    } finally { setSincronizando(false); }
+  };
+
+  const aplicarSincronizacao = async () => {
+    setSincronizando(true);
+    try {
+      const r = await beneficiosService.aplicarSincronizacao(fonte.programa);
+      setPrevia(null);
+      setMessage({ type: 'success', text: r.alteracoes.length
+        ? `${r.alteracoes.length} cliente(s) atualizado(s) conforme a planilha.`
+        : 'O cadastro já estava igual à planilha.' });
+      await carregarComp(compPag.page);
+    } catch (error: any) {
+      setMessage({ type: 'error', text: error?.response?.data?.error || error?.message || 'Erro ao atualizar o cadastro.' });
+    } finally { setSincronizando(false); }
+  };
 
   const accent = accentColor === 'blue' ? { bg: 'bg-blue-600 hover:bg-blue-700', ring: 'focus:ring-blue-500', spin: 'border-blue-600', badge: 'bg-blue-100 text-blue-700' }
     : { bg: 'bg-emerald-600 hover:bg-emerald-700', ring: 'focus:ring-emerald-500', spin: 'border-emerald-600', badge: 'bg-emerald-100 text-emerald-700' };
@@ -389,16 +421,62 @@ const BeneficioTab: React.FC<BeneficioTabProps> = ({ columns, importar, listar, 
 
       {/* Modal Comparação */}
       {compVisible && (
-        <div className="fixed inset-0 p-4 z-50 flex items-center justify-center" onClick={() => setCompVisible(false)}>
+        <div className="fixed inset-0 p-4 z-50 flex items-center justify-center" onClick={() => { setCompVisible(false); setPrevia(null); }}>
           <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" />
-          <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[85vh] flex flex-col mx-4" onClick={e => e.stopPropagation()}>
+          <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-7xl max-h-[90vh] flex flex-col mx-4" onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200">
               <h2 className="text-lg font-semibold text-gray-800 flex items-center gap-2">
                 <ArrowsRightLeftIcon className="h-5 w-5 text-amber-600" /> Comparação — Sistema vs Planilha
                 {compLoaded && <span className="text-sm font-normal text-gray-500">({compPag.total} encontrados)</span>}
               </h2>
-              <button onClick={() => setCompVisible(false)} className="p-2 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg"><XMarkIcon className="h-5 w-5" /></button>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={abrirPrevia} disabled={sincronizando || !compLoaded || compPag.total === 0}
+                  title="Grava no cadastro dos clientes o benefício que está na planilha"
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-lg hover:bg-blue-700 disabled:opacity-50">
+                  <ArrowPathIcon className={`h-4 w-4 ${sincronizando && !previa ? 'animate-spin' : ''}`} /> Atualizar todos
+                </button>
+                <button onClick={() => setCompVisible(false)} className="p-2 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg"><XMarkIcon className="h-5 w-5" /></button>
+              </div>
             </div>
+            {previa && (
+              <div className="px-6 py-4 border-b border-blue-100 bg-blue-50/60">
+                {previa.length === 0 ? (
+                  <div className="flex items-center justify-between gap-4">
+                    <p className="text-sm text-gray-700">Nada a atualizar: o cadastro já está igual à planilha.</p>
+                    <button type="button" onClick={() => setPrevia(null)} className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm hover:bg-white">Fechar</button>
+                  </div>
+                ) : (
+                  <>
+                    <p className="text-sm text-gray-800 mb-1">
+                      <strong>{previa.length} cliente(s)</strong> terão o benefício trocado pelo da planilha. Os outros benefícios do cliente (ex.: SUBSTITUTO) ficam como estão.
+                    </p>
+                    <div className="max-h-48 overflow-auto my-3 border border-blue-100 rounded-lg bg-white">
+                      <table className="min-w-full text-xs">
+                        <thead className="bg-gray-50 text-gray-600 text-left sticky top-0">
+                          <tr><th className="px-3 py-2 font-medium">Cliente</th><th className="px-3 py-2 font-medium">Hoje</th><th className="px-3 py-2 font-medium">Passa a ser</th></tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-100">
+                          {previa.map(a => (
+                            <tr key={a.cliente_id}>
+                              <td className="px-3 py-1.5 max-w-[220px] truncate" title={a.razao_social}>{a.razao_social}</td>
+                              <td className="px-3 py-1.5 text-gray-500" title={a.antes ?? ''}>{exibirBeneficios(a.antes) || <span className="italic">Vazio</span>}</td>
+                              <td className="px-3 py-1.5 font-medium text-blue-700" title={a.depois ?? ''}>{exibirBeneficios(a.depois) || <span className="italic">Vazio</span>}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      <button type="button" onClick={() => setPrevia(null)} disabled={sincronizando} className="px-4 py-2 border border-gray-300 rounded-lg text-sm hover:bg-white disabled:opacity-50">Cancelar</button>
+                      <button type="button" onClick={aplicarSincronizacao} disabled={sincronizando}
+                        className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-lg hover:bg-blue-700 disabled:opacity-50">
+                        {sincronizando && <ArrowPathIcon className="h-4 w-4 animate-spin" />} Confirmar atualização
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
             <div className="px-6 py-3 border-b border-gray-100 bg-gray-50/50">
               <form onSubmit={(e) => { e.preventDefault(); carregarComp(1); }} className="flex items-center gap-2">
                 <input type="text" value={compBusca} onChange={e => setCompBusca(e.target.value)} placeholder="Filtrar por razão social ou CNPJ..."
@@ -409,6 +487,12 @@ const BeneficioTab: React.FC<BeneficioTabProps> = ({ columns, importar, listar, 
               </form>
             </div>
             <div className="flex-1 overflow-auto px-6 py-4">
+              {oneclickAviso && !oneclickErro && !compLoading && (
+                <p className="mb-3 px-3 py-2 rounded-lg text-xs bg-violet-50 text-violet-700 border border-violet-200">{oneclickAviso}</p>
+              )}
+              {oneclickErro && !compLoading && (
+                <p className="mb-3 px-3 py-2 rounded-lg text-xs bg-violet-50 text-violet-700 border border-violet-200">{oneclickErro} A coluna OneClick ficou sem dados.</p>
+              )}
               {compLoading ? (
                 <div className="flex items-center justify-center h-40"><div className="animate-spin rounded-full h-7 w-7 border-b-2 border-amber-600" /></div>
               ) : compData.length === 0 ? (
@@ -422,6 +506,7 @@ const BeneficioTab: React.FC<BeneficioTabProps> = ({ columns, importar, listar, 
                         <th className="px-4 py-3 font-medium whitespace-nowrap">Razão Social</th>
                         <th className="px-4 py-3 font-medium whitespace-nowrap"><span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-blue-500" />Sistema</span></th>
                         <th className="px-4 py-3 font-medium whitespace-nowrap"><span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-amber-500" />Planilha</span></th>
+                        <th className="px-4 py-3 font-medium whitespace-nowrap"><span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-violet-500" />OneClick</span></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100">
@@ -430,10 +515,15 @@ const BeneficioTab: React.FC<BeneficioTabProps> = ({ columns, importar, listar, 
                           <td className="px-4 py-3 whitespace-nowrap font-mono text-xs">{formatCnpj(row.cnpj)}</td>
                           <td className="px-4 py-3 whitespace-nowrap max-w-[250px] truncate" title={row.razao_social}>{row.razao_social}</td>
                           <td className="px-4 py-3 whitespace-nowrap">
-                            {row.beneficio_sistema ? <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700">{row.beneficio_sistema}</span> : <span className="text-gray-400 text-xs italic">Vazio</span>}
+                            {row.beneficio_sistema ? <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700" title={row.beneficio_sistema}>{exibirBeneficios(row.beneficio_sistema)}</span> : <span className="text-gray-400 text-xs italic">Vazio</span>}
                           </td>
                           <td className="px-4 py-3 whitespace-nowrap">
                             {row.beneficio_planilha ? <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-700">{row.beneficio_planilha}</span> : <span className="text-gray-400 text-xs italic">Vazio</span>}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            {oneclickErro ? <span className="text-gray-400 text-xs italic">—</span>
+                              : row.beneficio_oneclick ? <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-violet-100 text-violet-700">{row.beneficio_oneclick}</span>
+                              : <span className="text-gray-400 text-xs italic">Vazio</span>}
                           </td>
                         </tr>
                       ))}

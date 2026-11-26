@@ -11,6 +11,7 @@ import {
   BuildingOffice2Icon,
 } from '@heroicons/react/24/outline';
 import type { EdicaoFicha, LinhaFicha, OpcoesFicha } from '../../services/fiscal';
+import { exibirBeneficios } from '../../utils/beneficioExibicao';
 
 /**
  * Modo foco — uma empresa por vez, em vez da tabela.
@@ -421,8 +422,8 @@ const ModoFoco: React.FC<ModoFocoProps> = ({
                       </span>
                     )}
                     {atual.beneficiosFiscais && (
-                      <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">
-                        {atual.beneficiosFiscais}
+                      <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700" title={atual.beneficiosFiscais}>
+                        {exibirBeneficios(atual.beneficiosFiscais)}
                       </span>
                     )}
                     {!atual.clienteAtivo && (

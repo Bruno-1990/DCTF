@@ -16,6 +16,10 @@ router.get('/invest/comparacao', (req, res) => controller.comparacaoInvest(req, 
 router.post('/invest/importar', beneficiosUploadMiddleware, (req, res) => controller.importarInvest(req, res));
 router.delete('/invest/limpar', (req, res) => controller.limparInvest(req, res));
 
+// Atualizar o cadastro dos clientes pela planilha importada (compete | invest)
+router.get('/sincronizar/:programa', (req, res) => controller.sincronizarCadastro(req, res, false));
+router.post('/sincronizar/:programa', (req, res) => controller.sincronizarCadastro(req, res, true));
+
 // Tipos (tabela mestra de benefícios) — antes de qualquer rota com :param
 router.get('/tipos', (req, res) => controller.listarTipos(req, res));
 router.post('/tipos', (req, res) => controller.criarTipo(req, res));

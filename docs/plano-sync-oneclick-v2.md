@@ -129,6 +129,9 @@ WHERE empresa_id = 'cmnn7xm6e00009gqgoii3ims2'
    GRANT CONNECT ON DATABASE oneclick TO dctf_ro;
    GRANT USAGE ON SCHEMA public TO dctf_ro;
    GRANT SELECT ON public.clientes, public.socios, public.cliente_beneficios TO dctf_ro;
+   -- 26/11/2026: coluna OneClick da Comparação de Benefícios (módulo Benefícios Fiscais).
+   -- Rodado na VPS: docker exec n8n-postgres-1 psql -U postgres -d oneclick
+   GRANT SELECT ON public.beneficio_fiscal_cliente, public.beneficio_fiscal_catalogo TO dctf_ro;
    ```
 3. Schema é `public` (default) → **não precisa** de `search_path` especial.
 

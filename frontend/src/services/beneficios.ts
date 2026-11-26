@@ -5,14 +5,36 @@ export interface ComparacaoItem {
   razao_social: string;
   beneficio_sistema: string | null;
   beneficio_planilha: string | null;
+  /** Como está no OneClick (clientes.beneficio_icms), casado pelo CNPJ. Só exibição. */
+  beneficio_oneclick?: string | null;
 }
 
 export interface PaginatedResponse<T> {
   items: T[];
   pagination: { page: number; limit: number; total: number; totalPages: number };
+  /** Só na comparação: preenchido quando o OneClick não respondeu. */
+  oneclickErro?: string | null;
+  /** OneClick respondeu, mas de uma fonte incompleta (ex.: sem permissão). */
+  oneclickAviso?: string | null;
 }
 
 export type ProgramaBeneficio = 'compete' | 'invest';
+
+/** Um cliente cujo cadastro muda no "Atualizar todos". */
+export interface AlteracaoBeneficio {
+  cliente_id: string;
+  cnpj: string;
+  razao_social: string;
+  antes: string | null;
+  depois: string | null;
+}
+export interface SincronizacaoBeneficios {
+  success: boolean;
+  programa: ProgramaBeneficio;
+  aplicado: boolean;
+  analisados: number;
+  alteracoes: AlteracaoBeneficio[];
+}
 
 // ─── REOA (conferência de faturamento do grupo SUBSTITUTO) ───
 export interface SubstitutoMes {
@@ -129,6 +151,17 @@ export const beneficiosService = {
   },
   async limparInvest() { const r = await api.delete('/beneficios/invest/limpar'); return r.data; },
 
+  // ─── Atualizar cadastro pela planilha ───
+  /** Só calcula o que mudaria — não grava. */
+  async previaSincronizacao(programa: ProgramaBeneficio): Promise<SincronizacaoBeneficios> {
+    const r = await api.get(`/beneficios/sincronizar/${programa}`);
+    return r.data;
+  },
+  async aplicarSincronizacao(programa: ProgramaBeneficio): Promise<SincronizacaoBeneficios> {
+    const r = await api.post(`/beneficios/sincronizar/${programa}`);
+    return r.data;
+  },
+
   // ─── Fonte da planilha ───
   async obterFonte(programa: ProgramaBeneficio): Promise<FontePlanilhaDto> {
     const r = await api.get(`/beneficios/fonte/${programa}`);
@@ -164,7 +197,7 @@ export const beneficiosService = {
   },
 
   // ─── Tipos (lista mestra de benefícios fiscais) ───
-  async listarTipos(): Promise<{ id: number; nome: string }[]> {
+  async listarTipos(): Promise<{ id: number; nome: string; nome_exibicao: string | null }[]> {
     const r = await api.get('/beneficios/tipos');
     return r.data?.data ?? [];
   },

@@ -26,6 +26,7 @@ import type {
   LinhaFicha,
   OpcoesFicha,
 } from '../services/fiscal';
+import { exibirBeneficios, useNomesExibicaoBeneficio } from '../utils/beneficioExibicao';
 
 /**
  * Aba Fiscal — cada colaborador preenche perfil, volume de NF, envia SPED e
@@ -520,6 +521,7 @@ const ModalInutilizar: React.FC<ModalInutilizarProps> = ({ linha, onFechar, onCo
 // ─── Página ───
 
 const Fiscal: React.FC = () => {
+  useNomesExibicaoBeneficio();
   const reduzido = !!useReducedMotion();
 
   const [opcoes, setOpcoes] = useState<OpcoesFicha | null>(null);
@@ -1325,7 +1327,7 @@ const Fiscal: React.FC = () => {
                         <td className="w-[11%] max-w-0 border-b border-gray-50 px-3 py-2.5 align-middle">
                           {l.beneficiosFiscais ? (
                             <Chip tom="indigo" title={l.beneficiosFiscais}>
-                              {l.beneficiosFiscais}
+                              {exibirBeneficios(l.beneficiosFiscais)}
                             </Chip>
                           ) : (
                             <span className="text-xs text-gray-300">—</span>

@@ -57,6 +57,65 @@ export class OneClickService {
   }
 
   /**
+   * Benefícios do cliente como aparecem na tela de cliente do OneClick: módulo
+   * Benefícios Fiscais (`beneficio_fiscal_cliente` + `beneficio_fiscal_catalogo`),
+   * só vínculos ativos, por CNPJ (14 dígitos), só cadastros fora da lixeira do
+   * tenant da Central.
+   *
+   * O usuário somente-leitura precisa de SELECT nessas duas tabelas. Sem isso
+   * (erro 42501), cai no campo antigo `clientes.beneficio_icms` — quase sempre
+   * vazio — e devolve `fonte: 'beneficio_icms'` para a tela avisar.
+   * Somente leitura — nada é escrito no OneClick.
+   */
+  async buscarBeneficiosPorCnpjs(cnpjs: string[]): Promise<{
+    mapa: Map<string, string[]>; fonte: 'beneficios_fiscais' | 'beneficio_icms';
+  }> {
+    const mapa = new Map<string, string[]>();
+    const alvo = [...new Set(cnpjs.map(somenteDigitos).filter(c => c.length === 14))];
+    if (!alvo.length) return { mapa, fonte: 'beneficios_fiscais' };
+    const pool = getOneClickPool();
+    const juntar = (rows: { cnpj: string; nome: string }[]) => {
+      for (const r of rows) {
+        const v = (r.nome ?? '').trim();
+        if (!v) continue;
+        const lista = mapa.get(r.cnpj) ?? [];
+        if (!lista.includes(v)) lista.push(v);
+        mapa.set(r.cnpj, lista);
+      }
+    };
+
+    try {
+      const { rows } = await pool.query<{ cnpj: string; nome: string }>(
+        `SELECT regexp_replace(c.documento, '[^0-9]', '', 'g') AS cnpj, cat.nome
+           FROM public.clientes c
+           JOIN public.beneficio_fiscal_cliente bfc ON bfc.cliente_id = c.id AND bfc.ativo = true
+           JOIN public.beneficio_fiscal_catalogo cat ON cat.id = bfc.catalogo_id
+          WHERE c.empresa_id = $1
+            AND c.deleted_at IS NULL
+            AND regexp_replace(c.documento, '[^0-9]', '', 'g') = ANY($2)
+          ORDER BY cat.nome`,
+        [getEmpresaId(), alvo],
+      );
+      juntar(rows);
+      return { mapa, fonte: 'beneficios_fiscais' };
+    } catch (err: any) {
+      if (err?.code !== '42501') throw err; // só "sem permissão" tem plano B
+    }
+
+    const { rows } = await pool.query<{ cnpj: string; nome: string }>(
+      `SELECT regexp_replace(documento, '[^0-9]', '', 'g') AS cnpj, beneficio_icms AS nome
+         FROM public.clientes
+        WHERE empresa_id = $1
+          AND deleted_at IS NULL
+          AND beneficio_icms IS NOT NULL AND btrim(beneficio_icms) <> ''
+          AND regexp_replace(documento, '[^0-9]', '', 'g') = ANY($2)`,
+      [getEmpresaId(), alvo],
+    );
+    juntar(rows);
+    return { mapa, fonte: 'beneficio_icms' };
+  }
+
+  /**
    * Busca benefícios fiscais por cliente. O OneClick de prod ainda não popula
    * `cliente_beneficios` (0 linhas) — retorna mapa vazio (no-op). Assinatura e
    * tipo de retorno mantidos para não alterar controller/model.

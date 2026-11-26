@@ -6,6 +6,16 @@ import * as XLSX from 'xlsx';
 import { BeneficioCompete, IBeneficioCompete } from '../models/Beneficio';
 import { BeneficioInvest, IBeneficioInvest } from '../models/BeneficioInvest';
 import { BeneficioTipo } from '../models/BeneficioTipo';
+import { OneClickService } from './OneClickService';
+import { ProgramaBeneficio, mesclarBeneficios, mesmosBeneficios, corrigirMojibake } from './beneficiosSincronizacao';
+
+export interface AlteracaoBeneficio {
+  cliente_id: string;
+  cnpj: string;
+  razao_social: string;
+  antes: string | null;
+  depois: string | null;
+}
 
 // ─── Helpers de data ───
 
@@ -51,14 +61,15 @@ function parseRows(buffer: Buffer, filename: string): any[][] {
     // Detectar encoding
     let content = buffer.toString('utf-8');
     if (content.includes('�')) content = buffer.toString('latin1');
-    const csvBuffer = Buffer.from(content, 'utf-8');
 
     // Detectar separador pela primeira linha
     const firstLine = content.split(/\r?\n/)[0] || '';
     const sep = (firstLine.match(/;/g) || []).length >= (firstLine.match(/,/g) || []).length ? ';' : ',';
 
     // Usar xlsx para parsear CSV — respeita aspas e quebras de linha dentro de campos
-    const workbook = XLSX.read(csvBuffer, { type: 'buffer', raw: true, FS: sep });
+    // type 'string': o texto já está decodificado. Passar um Buffer fazia o xlsx
+    // ler os bytes UTF-8 como latin1 e gravar "NÃO" como "NÃO".
+    const workbook = XLSX.read(content, { type: 'string', raw: true, FS: sep });
     const sheetName = workbook.SheetNames[0];
     return XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, raw: true, defval: null });
   }
@@ -68,15 +79,56 @@ function parseRows(buffer: Buffer, filename: string): any[][] {
   return XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, raw: true, defval: null });
 }
 
+/** "Data de Início da Vigência" → "data_inicio_vigencia" (mesmo formato dos campos). */
+export function normalizarCabecalho(h: any): string {
+  return String(h ?? '')
+    .replace(/^\uFEFF/, '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(' ')
+    .filter(w => w && !['de', 'da', 'do', 'das', 'dos', 'e'].includes(w))
+    .join('_');
+}
+
+/**
+ * Em que coluna da planilha está cada campo. Procura pelo nome do cabeçalho —
+ * a SEFAZ às vezes tira ou acrescenta coluna (ex.: a lista do Invest de 11/2026
+ * veio sem "Base Legal"), e ler por posição deslizava tudo uma casa: o CNPJ
+ * recebia a Inscrição Estadual e nada casava. Campo sem cabeçalho reconhecido
+ * só usa a posição se a planilha tiver exatamente o número de colunas esperado.
+ */
+export function resolverColunas(cabecalho: any[], columnMap: string[]): Map<string, number> {
+  const porNome = new Map<string, number>();
+  cabecalho.forEach((h, i) => {
+    const n = normalizarCabecalho(h);
+    if (n && !porNome.has(n)) porNome.set(n, i);
+  });
+  const mesmoTamanho = cabecalho.filter(h => String(h ?? '').trim() !== '').length === columnMap.length;
+  const indices = new Map<string, number>();
+  columnMap.forEach((field, pos) => {
+    const i = porNome.get(field);
+    if (i !== undefined) indices.set(field, i);
+    else if (mesmoTamanho) indices.set(field, pos);
+  });
+  return indices;
+}
+
 function mapRows<T>(rows: any[][], columnMap: string[], dateFields: Set<string>, requiredFields: string[]): T[] {
   if (rows.length < 2) throw new Error('Planilha vazia ou sem dados (apenas cabeçalho).');
+  const indices = resolverColunas(rows[0] ?? [], columnMap);
+  const faltando = requiredFields.filter(f => !indices.has(f));
+  if (faltando.length) {
+    throw new Error(`Colunas obrigatórias não encontradas no cabeçalho da planilha: ${faltando.join(', ')}.`);
+  }
   const dataRows = rows.slice(1).filter(row => row.some(cell => cell != null && cell !== ''));
 
-  return dataRows
+  const registros = dataRows
     .map(row => {
       const record: any = {};
-      columnMap.forEach((field, index) => {
-        let value = row[index] ?? null;
+      columnMap.forEach(field => {
+        const index = indices.get(field);
+        let value = index === undefined ? null : (row[index] ?? null);
         if (dateFields.has(field)) {
           value = parseDate(value);
         } else if (value != null) {
@@ -87,6 +139,16 @@ function mapRows<T>(rows: any[][], columnMap: string[], dateFields: Set<string>,
       return record;
     })
     .filter(r => requiredFields.every(f => r[f]));
+
+  // Trava contra coluna trocada: se a maioria dos "CNPJ" não tem 14 dígitos,
+  // a planilha mudou de formato — melhor recusar do que gravar lixo.
+  if (columnMap.includes('cnpj') && registros.length) {
+    const validos = registros.filter((r: any) => String(r.cnpj ?? '').replace(/\D/g, '').length === 14).length;
+    if (validos < registros.length / 2) {
+      throw new Error('A coluna CNPJ da planilha não contém CNPJs válidos — o formato do arquivo mudou. Nada foi importado.');
+    }
+  }
+  return registros as T[];
 }
 
 // ─── Compete ───
@@ -169,7 +231,7 @@ export class BeneficiosService {
   }
 
   async comparacaoCompete(page = 1, limit = 50, busca?: string) {
-    return this.competeModel.listarComparacao(page, limit, busca);
+    return this.comOneClick(await this.competeModel.listarComparacao(page, limit, busca));
   }
 
   async limparCompete() { return this.competeModel.limparTudo(); }
@@ -211,8 +273,105 @@ export class BeneficiosService {
   }
 
   async comparacaoInvest(page = 1, limit = 50, busca?: string) {
-    return this.investModel.listarComparacao(page, limit, busca);
+    return this.comOneClick(await this.investModel.listarComparacao(page, limit, busca));
   }
 
   async limparInvest() { return this.investModel.limparTudo(); }
+
+  // ─── Coluna OneClick da comparação (só exibição) ───
+
+  /**
+   * Acrescenta a cada linha da página o benefício como está no OneClick, casado
+   * pelo CNPJ. Se o OneClick não responder, a comparação segue sem a coluna e
+   * `oneclickErro` diz o motivo — a tela não pode cair por causa dele.
+   */
+  private async comOneClick<T extends { cnpj: string }>(resultado: { items: T[]; pagination: any }) {
+    try {
+      const { mapa, fonte } = await new OneClickService().buscarBeneficiosPorCnpjs(resultado.items.map(i => i.cnpj));
+      return {
+        ...resultado,
+        items: resultado.items.map(i => ({ ...i, beneficio_oneclick: mapa.get(i.cnpj)?.join(', ') ?? null })),
+        oneclickErro: null as string | null,
+        oneclickAviso: fonte === 'beneficio_icms'
+          ? 'Sem permissão de leitura nos Benefícios Fiscais do OneClick: a coluna mostra só o campo antigo "benefício ICMS".'
+          : null as string | null,
+      };
+    } catch (err: any) {
+      console.warn('[BENEFICIOS] OneClick indisponível na comparação:', err?.message);
+      return {
+        ...resultado,
+        items: resultado.items.map(i => ({ ...i, beneficio_oneclick: null })),
+        oneclickErro: 'Não foi possível consultar o OneClick agora.',
+        oneclickAviso: null as string | null,
+      };
+    }
+  }
+
+  // ─── Atualizar cadastro pela planilha ("Atualizar todos") ───
+
+  /**
+   * Leva para `clientes.beneficios_fiscais` o que a planilha do programa diz, só
+   * para os clientes ativos que aparecem nela (os mesmos da comparação). Troca a
+   * parte do programa e preserva os outros benefícios do cliente. Com
+   * `aplicar = false` só calcula o que mudaria, sem gravar nada.
+   */
+  async sincronizarCadastro(programa: ProgramaBeneficio, aplicar: boolean): Promise<{
+    programa: ProgramaBeneficio; aplicado: boolean; analisados: number; alteracoes: AlteracaoBeneficio[];
+  }> {
+    const { mysqlPool } = await import('../config/mysql');
+    const sql = programa === 'compete'
+      ? `SELECT c.id, c.cnpj_limpo, c.razao_social, c.beneficios_fiscais,
+                p.contrato AS beneficio,
+                (COALESCE(TRIM(p.portaria_exclusao), '') = '' AND (p.data_final IS NULL OR p.data_final >= CURDATE())) AS vigente
+           FROM clientes c
+           JOIN beneficio_compete p ON c.cnpj_limpo = REPLACE(REPLACE(REPLACE(p.cnpj, '.', ''), '/', ''), '-', '')
+          WHERE c.ativo = 1`
+      : `SELECT c.id, c.cnpj_limpo, c.razao_social, c.beneficios_fiscais,
+                'INVEST' AS beneficio,
+                (p.situacao = 'Ativo') AS vigente
+           FROM clientes c
+           JOIN beneficio_invest p ON c.cnpj_limpo = REPLACE(REPLACE(REPLACE(p.cnpj, '.', ''), '/', ''), '-', '')
+          WHERE c.ativo = 1`;
+    const [rows] = await mysqlPool.query<any[]>(sql);
+
+    const porCliente = new Map<string, { cnpj: string; razao: string; atual: string | null; daPlanilha: string[] }>();
+    for (const r of rows) {
+      let item = porCliente.get(r.id);
+      if (!item) {
+        item = { cnpj: r.cnpj_limpo, razao: r.razao_social, atual: r.beneficios_fiscais ?? null, daPlanilha: [] };
+        porCliente.set(r.id, item);
+      }
+      if (Number(r.vigente) === 1 && r.beneficio) item.daPlanilha.push(corrigirMojibake(String(r.beneficio)));
+    }
+
+    const alteracoes: AlteracaoBeneficio[] = [];
+    for (const [id, c] of porCliente) {
+      const depois = mesclarBeneficios(c.atual, c.daPlanilha, programa);
+      if (!mesmosBeneficios(c.atual, depois)) {
+        alteracoes.push({ cliente_id: id, cnpj: c.cnpj, razao_social: c.razao, antes: c.atual, depois });
+      }
+    }
+    alteracoes.sort((a, b) => a.razao_social.localeCompare(b.razao_social));
+
+    if (aplicar && alteracoes.length) {
+      const conn = await mysqlPool.getConnection();
+      try {
+        await conn.beginTransaction();
+        for (const a of alteracoes) {
+          await conn.query('UPDATE clientes SET beneficios_fiscais = ? WHERE id = ?', [a.depois, a.cliente_id]);
+        }
+        await conn.commit();
+      } catch (err) {
+        await conn.rollback();
+        throw err;
+      } finally {
+        conn.release();
+      }
+      // Nomes novos entram na lista mestra de tipos (usada no cadastro de clientes).
+      const nomes = new Set(alteracoes.flatMap(a => (a.depois ?? '').split(',').map(s => s.trim()).filter(Boolean)));
+      for (const nome of nomes) await this.tipoModel.upsert(nome);
+    }
+
+    return { programa, aplicado: aplicar && alteracoes.length > 0, analisados: porCliente.size, alteracoes };
+  }
 }
