@@ -44,9 +44,13 @@ export const LIMITE_20PCT_CENTAVOS = 576_000_000; // R$ 5.760.000,00 — §9º-A
  *
  * 3. O SUBLIMITE de R$ 3.600.000,00 não entra nesta conta. Ele só regula a
  *    saída do ICMS/ISS de dentro do DAS (art. 19/20) e não altera a condição de
- *    ME/EPP nem a isenção da cota.
+ *    ME/EPP nem a isenção da cota. Tem controle próprio: `avaliarSublimite`.
  */
 export const LIMITE_SIMPLES_CENTAVOS = LIMITE_EPP_CENTAVOS;
+
+// ─── Sublimite do ICMS/ISS (LC 123/2006 arts. 19 e 20) ───────────────────────
+export const LIMITE_SUBLIMITE_CENTAVOS = 360_000_000; // R$ 3.600.000,00
+export const LIMITE_SUBLIMITE_20PCT_CENTAVOS = 432_000_000; // R$ 4.320.000,00 (+20%)
 
 /**
  * Versão do motor, gravada em cada linha classificada.
@@ -470,6 +474,152 @@ export function divergenciaComSimples(input: {
   if (rbaCentavos === null) return false;
   if (!/SIMPLES/i.test(String(regimeTributario ?? ''))) return false;
   return rbaCentavos > LIMITE_SIMPLES_CENTAVOS;
+}
+
+// ─── Sublimite: ICMS/ISS fora do DAS ─────────────────────────────────────────
+
+export type SituacaoSublimite =
+  /** Não é optante do Simples, ou já é caso do teto de EPP. */
+  | 'NAO_SE_APLICA'
+  /** Abaixo de R$ 3,6 mi no ano, com o ano anterior também abaixo. */
+  | 'DENTRO'
+  /** O ano anterior passou de R$ 3,6 mi: ICMS/ISS fora do DAS desde 1º/jan. */
+  | 'FORA_NO_ANO'
+  /** Passou de R$ 3,6 mi neste ano, sem passar de R$ 4,32 mi: sai em 1º/jan. */
+  | 'SAI_EM_JANEIRO'
+  /** Passou de R$ 4,32 mi neste ano: saiu no mês seguinte ao excesso. */
+  | 'SAIU_NO_ANO'
+  /** Falta faturamento para concluir. */
+  | 'INDETERMINADO';
+
+export interface Sublimite {
+  situacao: SituacaoSublimite;
+  /** Mês em que o acumulado do ano passou de R$ 3,6 mi. */
+  mesExcesso: number | null;
+  /** Mês em que o acumulado do ano passou de R$ 4,32 mi. */
+  mesExcesso20pct: number | null;
+  /** A partir de quando o ICMS/ISS é recolhido fora do DAS (`YYYY-MM-DD`). */
+  dataEfeito: string | null;
+  /** Quanto ainda cabe no ano antes de passar do sublimite (só em DENTRO). */
+  folgaCentavos: number | null;
+  resumo: string;
+}
+
+/**
+ * O sublimite de R$ 3.600.000,00 do Simples Nacional: passou dele, o ICMS e o
+ * ISS deixam de ser recolhidos no DAS (LC 123/2006, arts. 19 e 20; Resolução
+ * CGSN 140/2018, art. 12). Os demais tributos continuam no Simples.
+ *
+ * É a mesma régua do teto de EPP, um degrau abaixo:
+ *
+ *   ano anterior > R$ 3,6 mi             → fora do DAS o ano inteiro
+ *   excesso até 20% (RBA ≤ R$ 4,32 mi)   → fora do DAS a partir de 1º/jan seguinte
+ *   excesso acima de 20% (RBA > 4,32 mi) → fora do DAS a partir do mês seguinte
+ *                                          ao excesso, ainda no ano corrente
+ *
+ * SÓ PARA OPTANTE DO SIMPLES. O sublimite não muda porte nem cota — é questão de
+ * onde se recolhe ICMS/ISS, e fora do Simples não existe DAS. Regime vazio não
+ * vira "Simples" presumido.
+ *
+ * Ano anterior acima de R$ 4,8 mi também fica de fora: aí a empresa nem cabe no
+ * Simples, e quem trata isso é o controle do teto de EPP (`divergenciaComSimples`).
+ *
+ * A mesma assimetria do porte vale aqui: RBA com meses faltando é um piso da
+ * receita real, então passar do limite com buracos é conclusão segura; ficar
+ * abaixo com buracos não é — sai INDETERMINADO, nunca "dentro".
+ *
+ * Não trata o limite proporcional de quem abriu no próprio ano (art. 3º §10):
+ * esses casos já vão para conferência pelo `inicioAtividade` do porte.
+ */
+export function avaliarSublimite(input: {
+  ano: number;
+  regimeTributario: string | null | undefined;
+  rbaaCentavos: number | null;
+  mesesAnoCorrente: MesReceita[];
+  ateMes: number;
+}): Sublimite {
+  const { ano, regimeTributario, rbaaCentavos, mesesAnoCorrente, ateMes } = input;
+  const base = {
+    mesExcesso: null,
+    mesExcesso20pct: null,
+    dataEfeito: null,
+    folgaCentavos: null,
+  };
+
+  const optante = /SIMPLES/i.test(String(regimeTributario ?? ''));
+  if (!optante || (rbaaCentavos !== null && rbaaCentavos > LIMITE_EPP_CENTAVOS)) {
+    return { ...base, situacao: 'NAO_SE_APLICA', resumo: 'Sublimite não se aplica: não é optante do Simples.' };
+  }
+
+  if (rbaaCentavos !== null && rbaaCentavos > LIMITE_SUBLIMITE_CENTAVOS) {
+    return {
+      ...base,
+      situacao: 'FORA_NO_ANO',
+      dataEfeito: `${ano}-01-01`,
+      resumo:
+        `A receita de ${ano - 1} (${brl(rbaaCentavos)}) passou do sublimite de ` +
+        `${brl(LIMITE_SUBLIMITE_CENTAVOS)}. Em ${ano} o ICMS e o ISS são recolhidos fora do DAS ` +
+        'desde 1º de janeiro; os demais tributos seguem no Simples.',
+    };
+  }
+
+  const serie = acumularSerie(mesesAnoCorrente, ateMes);
+  let mesExcesso: number | null = null;
+  let mesExcesso20pct: number | null = null;
+  for (const item of serie) {
+    if (item.rbaCentavos === null) continue;
+    if (mesExcesso === null && item.rbaCentavos > LIMITE_SUBLIMITE_CENTAVOS) mesExcesso = item.mes;
+    if (mesExcesso20pct === null && item.rbaCentavos > LIMITE_SUBLIMITE_20PCT_CENTAVOS) {
+      mesExcesso20pct = item.mes;
+    }
+  }
+  const rba = serie.length > 0 ? (serie[serie.length - 1].rbaCentavos ?? 0) : 0;
+
+  if (mesExcesso20pct !== null) {
+    const dataEfeito = calcularDataEfeito({ ano, mesFato: mesExcesso20pct, imediato: true });
+    const mesEfeito = mesExcesso20pct === 12 ? 1 : mesExcesso20pct + 1;
+    return {
+      ...base,
+      situacao: 'SAIU_NO_ANO',
+      mesExcesso,
+      mesExcesso20pct,
+      dataEfeito,
+      resumo:
+        `Passou de ${brl(LIMITE_SUBLIMITE_20PCT_CENTAVOS)} em ${mesPorExtenso(mesExcesso20pct)} — mais ` +
+        `de 20% acima do sublimite. O ICMS e o ISS saem do DAS a partir de 1º de ` +
+        `${mesPorExtenso(mesEfeito)}${mesExcesso20pct === 12 ? ` de ${ano + 1}` : ''}, ainda sem esperar janeiro.`,
+    };
+  }
+
+  if (mesExcesso !== null) {
+    return {
+      ...base,
+      situacao: 'SAI_EM_JANEIRO',
+      mesExcesso,
+      dataEfeito: calcularDataEfeito({ ano, mesFato: null, imediato: false }),
+      resumo:
+        `Passou do sublimite de ${brl(LIMITE_SUBLIMITE_CENTAVOS)} em ${mesPorExtenso(mesExcesso)} — ` +
+        `acumulado de ${brl(rba)}. Como o excesso está dentro dos 20%, o ICMS e o ISS saem do DAS ` +
+        `em 1º de janeiro de ${ano + 1}. Se ainda este ano passar de ` +
+        `${brl(LIMITE_SUBLIMITE_20PCT_CENTAVOS)}, a saída antecipa para o mês seguinte.`,
+    };
+  }
+
+  if (rbaaCentavos === null || mesesFaltantes(mesesAnoCorrente, ateMes).length > 0) {
+    return {
+      ...base,
+      situacao: 'INDETERMINADO',
+      resumo: 'Falta faturamento para concluir o sublimite — não é o mesmo que estar dentro dele.',
+    };
+  }
+
+  const folga = LIMITE_SUBLIMITE_CENTAVOS - rba;
+  return {
+    ...base,
+    situacao: 'DENTRO',
+    folgaCentavos: folga,
+    resumo: `Dentro do sublimite de ${brl(LIMITE_SUBLIMITE_CENTAVOS)}. Ainda cabem ${brl(folga)} neste ano.`,
+  };
 }
 
 // ─── Consórcio: fora do regime, não "acima do teto" ─────────────────────────

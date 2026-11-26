@@ -65,6 +65,15 @@ function linha(over: Partial<LinhaClassificacao> = {}): LinhaClassificacao {
       resumo: 'Dentro do teto de EPP.',
       sujeitaCota: false,
     },
+    regime_tributario: null,
+    sublimite: {
+      situacao: 'NAO_SE_APLICA',
+      mesExcesso: null,
+      mesExcesso20pct: null,
+      dataEfeito: null,
+      folgaCentavos: null,
+      resumo: '',
+    },
     ...over,
   };
 }

@@ -15,6 +15,7 @@ import cotaAprendizagemService, {
   type HistoricoCliente,
   type Porte,
   type Diagnostico,
+  type LinhaClassificacao,
 } from '../../services/cotaAprendizagem';
 import LoadingSpinner from '../UI/LoadingSpinner';
 import Alert from '../UI/Alert';
@@ -601,7 +602,7 @@ function SituacaoCelula({
         : null;
 
   return (
-    <div className="w-44" title={pendencia?.titulo ?? diagnostico.resumo}>
+    <div className="w-36" title={pendencia?.titulo ?? diagnostico.resumo}>
       <div className={`text-xs font-semibold ${pendencia?.cor ?? textoCor[situacao]}`}>
         {pendencia?.texto ?? textos[situacao]}
       </div>
@@ -666,6 +667,13 @@ const TONS = {
     consequencia: 'text-red-700',
     ativo: 'border-red-400 bg-red-50/60 ring-2 ring-red-100',
     inativo: 'border-red-200 hover:border-red-300',
+  },
+  sublimite: {
+    valor: 'text-violet-600',
+    barra: 'bg-violet-500',
+    consequencia: 'text-violet-700',
+    ativo: 'border-violet-400 bg-violet-50/60 ring-2 ring-violet-100',
+    inativo: 'border-gray-200 hover:border-violet-300',
   },
   atencao: {
     valor: 'text-amber-600',
@@ -1476,7 +1484,144 @@ type FiltroStatus =
   | 'projecao'
   | 'sem-dados'
   | 'revisar'
-  | 'divergente';
+  | 'divergente'
+  | 'sublimite'
+  | 'simples';
+
+/** Optante do Simples Nacional pelo regime do cadastro. */
+export function ehOptanteSimples(c: Pick<LinhaClassificacao, 'regime_tributario'>): boolean {
+  return /SIMPLES/i.test(c.regime_tributario ?? '');
+}
+
+/**
+ * Passou do sublimite de R$ 3,6 mi do Simples — o ICMS/ISS sai (ou já saiu) do
+ * DAS. Conta os três casos: fora desde janeiro, sai em 1º/jan e saiu no ano.
+ */
+export function acimaDoSublimite(c: Pick<LinhaClassificacao, 'sublimite'>): boolean {
+  const s = c.sublimite?.situacao;
+  return s === 'FORA_NO_ANO' || s === 'SAI_EM_JANEIRO' || s === 'SAIU_NO_ANO';
+}
+
+
+const SUBLIMITE = 3_600_000;
+const SUBLIMITE_20PCT = 4_320_000;
+
+export type OrdemProximidade = 'limite' | 'sublimite';
+
+/**
+ * Quem entrou o ano já como Demais (pela receita do ano anterior ou por ser
+ * consórcio) não tem o limite de R$ 4,8 mi pela frente: ele não diz nada sobre
+ * ela neste ano.
+ */
+function jaEraDemais(c: LinhaClassificacao): boolean {
+  return c.porte === 'DEMAIS' && c.motivo !== 'EXCESSO_20PCT';
+}
+
+/**
+ * Ordena da mais próxima do limite para a mais distante. Em cima ficam as que
+ * já passaram (é delas a providência), depois as demais pela receita do ano,
+ * maior primeiro. Quem o limite não alcança vai para o fim, e sem receita por
+ * último. Não altera a lista recebida.
+ */
+export function ordenarPorProximidade(
+  lista: LinhaClassificacao[],
+  ordem: OrdemProximidade
+): LinhaClassificacao[] {
+  const grupo = (c: LinhaClassificacao): number => {
+    if (c.rba === null) return 3;
+    if (ordem === 'limite') {
+      if (jaEraDemais(c)) return 2;
+      return c.excede_teto_epp || c.porte === 'DEMAIS' ? 0 : 1;
+    }
+    const sit = c.sublimite?.situacao ?? 'NAO_SE_APLICA';
+    if (sit === 'NAO_SE_APLICA') return 2;
+    return acimaDoSublimite(c) ? 0 : 1;
+  };
+  return [...lista].sort(
+    (a, b) =>
+      grupo(a) - grupo(b) ||
+      (b.rba ?? 0) - (a.rba ?? 0) ||
+      a.razao_social.localeCompare(b.razao_social)
+  );
+}
+
+/** Barra fina de consumo do limite, com a cor do estado. */
+function BarraLimite({ pct, cor }: { pct: number; cor: string }) {
+  return (
+    <div className="h-1.5 bg-gray-200 rounded-full overflow-hidden mt-1">
+      <div className={`h-full rounded-full ${cor}`} style={{ width: `${Math.min(Math.max(pct, 0), 100)}%` }} />
+    </div>
+  );
+}
+
+/** Coluna "Limite R$ 4,8 mi": quanto do teto de EPP a receita do ano já consumiu. */
+function CelulaLimite({ c }: { c: LinhaClassificacao }) {
+  if (c.rba === null) return <span className="text-xs text-gray-400">sem receita</span>;
+  const pct = (c.rba / LIMITE_EPP) * 100;
+  if (jaEraDemais(c)) {
+    return (
+      <div className="w-32" title="Já entrou o ano como Demais: o limite de R$ 4,8 mi não muda nada neste ano.">
+        <div className="text-xs font-semibold text-gray-500">já é Demais</div>
+        <div className="text-[11px] text-gray-400">{pct.toFixed(0)}% de R$ 4,8 mi no ano</div>
+      </div>
+    );
+  }
+  const passou20 = c.rba > LIMITE_20PCT;
+  const passou = c.rba > LIMITE_EPP;
+  const cor = passou20 ? 'bg-red-500' : passou ? 'bg-amber-500' : pct >= 80 ? 'bg-yellow-400' : 'bg-emerald-500';
+  return (
+    <div className="w-32" title={c.diagnostico.resumo}>
+      <div
+        className={`text-xs font-semibold ${passou20 ? 'text-red-700' : passou ? 'text-amber-700' : 'text-gray-700'}`}
+      >
+        {pct.toFixed(0)}% do limite
+      </div>
+      <BarraLimite pct={pct} cor={cor} />
+      <div className="text-[11px] text-gray-500 mt-0.5">
+        {passou20
+          ? `passou de R$ 5,76 mi${c.mes_excesso_20pct ? ` em ${MESES[c.mes_excesso_20pct - 1]}` : ''}`
+          : passou
+            ? `passou${c.mes_excesso_limite ? ` em ${MESES[c.mes_excesso_limite - 1]}` : ''} · Demais em 1º/jan`
+            : `faltam ${brl.format(LIMITE_EPP - c.rba)}`}
+      </div>
+    </div>
+  );
+}
+
+/** Coluna "Sublimite R$ 3,6 mi": só para optante do Simples. */
+function CelulaSublimite({ c }: { c: LinhaClassificacao }) {
+  const s = c.sublimite;
+  if (!s || s.situacao === 'NAO_SE_APLICA') {
+    return (
+      <div className="w-32" title="O sublimite só vale para optante do Simples Nacional.">
+        <div className="text-xs text-gray-400">—</div>
+        <div className="text-[11px] text-gray-400">fora do Simples</div>
+      </div>
+    );
+  }
+  if (c.rba === null) return <span className="text-xs text-gray-400">sem receita</span>;
+  const pct = (c.rba / SUBLIMITE) * 100;
+  const acima = acimaDoSublimite(c);
+  const cor = acima ? 'bg-violet-600' : pct >= 80 ? 'bg-violet-400' : 'bg-violet-300';
+  const detalhe: Record<string, string> = {
+    DENTRO: `faltam ${brl.format(SUBLIMITE - c.rba)}`,
+    INDETERMINADO: 'faltam meses para concluir',
+    FORA_NO_ANO: `fora do DAS desde jan (${c.ano - 1} acima)`,
+    SAI_EM_JANEIRO: `passou${s.mesExcesso ? ` em ${MESES[s.mesExcesso - 1]}` : ''} · sai do DAS em 1º/jan`,
+    SAIU_NO_ANO: `passou de ${brl.format(SUBLIMITE_20PCT)} · fora do DAS desde ${dataBr(s.dataEfeito)}`,
+  };
+  return (
+    <div className="w-32" title={s.resumo}>
+      <div className={`text-xs font-semibold ${acima ? 'text-violet-800' : 'text-gray-700'}`}>
+        {pct.toFixed(0)}% do sublimite
+      </div>
+      <BarraLimite pct={pct} cor={cor} />
+      <div className={`text-[11px] mt-0.5 ${acima ? 'text-violet-700 font-medium' : 'text-gray-500'}`}>
+        {detalhe[s.situacao] ?? ''}
+      </div>
+    </div>
+  );
+}
 
 export default function CotaAprendizagemTab() {
   const [dados, setDados] = useState<Classificacao | null>(null);
@@ -1489,6 +1634,7 @@ export default function CotaAprendizagemTab() {
   const [busca, setBusca] = useState('');
   const [filtroPorte, setFiltroPorte] = useState<'todos' | Porte>('todos');
   const [filtroStatus, setFiltroStatus] = useState<FiltroStatus>('todos');
+  const [ordem, setOrdem] = useState<OrdemProximidade>('limite');
   const [exportando, setExportando] = useState(false);
   const [modalEmail, setModalEmail] = useState(false);
   const [enviandoEmail, setEnviandoEmail] = useState(false);
@@ -1725,11 +1871,32 @@ export default function CotaAprendizagemTab() {
             divergenciaCadastro(normalizarPorteDeclarado(c.porte_declarado), c.porte) ===
             'DESENQUADRAR'
           );
+        case 'sublimite':
+          return acimaDoSublimite(c);
+        case 'simples':
+          return ehOptanteSimples(c);
         default:
           return true;
       }
     });
   }, [dados, busca, filtroPorte, filtroStatus]);
+
+  /**
+   * A coluna do sublimite só existe com o filtro do Simples (ou com o recorte
+   * dos que já passaram dele, que é um pedaço do Simples): fora disso, a
+   * maioria das linhas seria "fora do Simples" e a coluna só ocuparia espaço.
+   * Ao aparecer, ela vira a ordenação; ao sumir, a ordenação volta ao limite.
+   */
+  const mostrarSublimite = filtroStatus === 'simples' || filtroStatus === 'sublimite';
+  useEffect(() => {
+    setOrdem(mostrarSublimite ? 'sublimite' : 'limite');
+  }, [mostrarSublimite]);
+  const ordemEfetiva: OrdemProximidade = mostrarSublimite ? ordem : 'limite';
+
+  const clientesOrdenados = useMemo(
+    () => ordenarPorProximidade(clientesFiltrados, ordemEfetiva),
+    [clientesFiltrados, ordemEfetiva]
+  );
 
   const viradas = useMemo(
     () => (dados?.clientes ?? []).filter((c) => c.mudou && c.porte === 'DEMAIS'),
@@ -1751,6 +1918,19 @@ export default function CotaAprendizagemTab() {
           'DESENQUADRAR'
       ),
     [dados]
+  );
+  /** Optantes do Simples acima do sublimite de R$ 3,6 mi (ICMS/ISS fora do DAS). */
+  const acimaSublimite = useMemo(
+    () => (dados?.clientes ?? []).filter(acimaDoSublimite),
+    [dados]
+  );
+  /**
+   * Os que saíram do DAS DENTRO do ano (passaram de R$ 4,32 mi): é o caso que
+   * já vale e por isso ganha faixa própria, como a dos que viraram Demais.
+   */
+  const saiuSublimiteNoAno = useMemo(
+    () => acimaSublimite.filter((c) => c.sublimite?.situacao === 'SAIU_NO_ANO'),
+    [acimaSublimite]
   );
   /** Contagem por porte — o resumo do backend traz "sujeitas/isentas", que são
    *  agregados destes números; os cartões mostram a distribuição em si. */
@@ -1778,6 +1958,11 @@ export default function CotaAprendizagemTab() {
   const filtrarDivergentes = () => {
     setFiltroPorte('todos');
     setFiltroStatus((atual) => (atual === 'divergente' ? 'todos' : 'divergente'));
+  };
+
+  const filtrarSublimite = () => {
+    setFiltroPorte('todos');
+    setFiltroStatus((atual) => (atual === 'sublimite' ? 'todos' : 'sublimite'));
   };
 
   const limparFiltros = () => {
@@ -1886,7 +2071,7 @@ export default function CotaAprendizagemTab() {
           e dois cartões para a mesma contagem fazem procurar diferença onde não
           há. Agora a consequência vem escrita no próprio cartão do porte. */}
       {r && (
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
           <CardResumo
             titulo="Avaliados"
             valor={r.total}
@@ -1941,6 +2126,17 @@ export default function CotaAprendizagemTab() {
             ativo={filtroStatus === 'divergente'}
             onClick={filtrarDivergentes}
           />
+          <CardResumo
+            titulo="Sublimite"
+            valor={acimaSublimite.length}
+            tom="sublimite"
+            proporcao={fracao(acimaSublimite.length)}
+            faixa="Simples acima de R$ 3,6 mi"
+            consequencia="ICMS/ISS fora do DAS"
+            ajuda="Optantes do Simples Nacional cuja receita passou do sublimite de R$ 3.600.000,00. O ICMS e o ISS deixam de ser recolhidos no DAS: em 1º de janeiro seguinte se o excesso ficou até 20% (R$ 4,32 mi), ou já no mês seguinte se passou disso (LC 123/2006, arts. 19 e 20). Os demais tributos continuam no Simples."
+            ativo={filtroStatus === 'sublimite'}
+            onClick={filtrarSublimite}
+          />
         </div>
       )}
 
@@ -1965,6 +2161,35 @@ export default function CotaAprendizagemTab() {
                   <li key={c.id} className="text-xs text-red-900">
                     <strong>{c.razao_social}</strong> — {moeda(c.rba)} · vale a partir de{' '}
                     {dataBr(c.data_efeito)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mesma lógica da faixa vermelha, para o sublimite: só o que JÁ vale. */}
+      {saiuSublimiteNoAno.length > 0 && (
+        <div className="rounded-xl border-2 border-violet-200 bg-violet-50 p-4">
+          <div className="flex items-start gap-2">
+            <ExclamationTriangleIcon className="h-5 w-5 text-violet-600 flex-shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold text-violet-800 text-sm">
+                {saiuSublimiteNoAno.length === 1
+                  ? '1 cliente passou do sublimite — o ICMS/ISS já saiu do DAS'
+                  : `${saiuSublimiteNoAno.length} clientes passaram do sublimite — o ICMS/ISS já saiu do DAS`}
+              </div>
+              <div className="text-xs text-violet-700 mt-1">
+                A receita do ano passou de R$ 4.320.000,00 (20% acima do sublimite de R$ 3.600.000,00),
+                e aí o ICMS e o ISS saem do DAS ainda no ano corrente, no mês seguinte ao excesso
+                (LC 123/2006, art. 20). Não espera janeiro.
+              </div>
+              <ul className="mt-2 space-y-1">
+                {saiuSublimiteNoAno.map((c) => (
+                  <li key={c.id} className="text-xs text-violet-900">
+                    <strong>{c.razao_social}</strong> — {moeda(c.rba)} · fora do DAS a partir de{' '}
+                    {dataBr(c.sublimite?.dataEfeito ?? null)}
                   </li>
                 ))}
               </ul>
@@ -2005,12 +2230,14 @@ export default function CotaAprendizagemTab() {
           className="px-3 py-2 border-2 border-gray-200 rounded-lg text-sm bg-white"
         >
           <option value="todos">Todas as situações</option>
+          <option value="simples">Simples Nacional</option>
           <option value="sujeitas">Sujeitas a contratar aprendiz</option>
           <option value="mudou">Mudaram de porte neste ano</option>
           <option value="projecao">Mudam em 1º de janeiro</option>
           <option value="sem-dados">Não foi possível classificar</option>
           <option value="revisar">A conferir antes de valer</option>
           <option value="divergente">Consta ME/EPP na Receita, mas a receita dá Demais</option>
+          <option value="sublimite">Passaram do sublimite de R$ 3,6 mi (ICMS/ISS fora do DAS)</option>
         </select>
 
       </div>
@@ -2034,26 +2261,48 @@ export default function CotaAprendizagemTab() {
                   lei, não o de quem confere. O ano vai escrito, e a segunda
                   linha diz para que serve cada coluna. */}
               <tr className="align-middle">
-                <th className="px-4 py-3 text-left font-semibold text-gray-600">Cliente</th>
-                <th className="px-4 py-3 text-center font-semibold text-gray-600">
+                <th className="px-3 py-3 text-left font-semibold text-gray-600">Cliente</th>
+                <th className="px-3 py-3 text-center font-semibold text-gray-600">
                   Porte
                   <div className="text-[10px] font-normal text-gray-400 mt-0.5">
                     na Receita &times; apurado
                   </div>
                 </th>
-                <th className="px-4 py-3 text-right font-semibold text-gray-600">
+                <th className="px-3 py-3 text-right font-semibold text-gray-600">
                   Receita {anoRef - 1}
                   <div className="text-[10px] font-normal text-gray-400 mt-0.5">
                     define o porte do ano
                   </div>
                 </th>
-                <th className="px-4 py-3 text-right font-semibold text-gray-600">
+                <th className="px-3 py-3 text-right font-semibold text-gray-600">
                   Receita {anoRef}
                   <div className="text-[10px] font-normal text-gray-400 mt-0.5">
                     acumulada até {labelCompetencia(dados?.bdref ?? null)}
                   </div>
                 </th>
-                <th className="px-4 py-3 text-left font-semibold text-gray-600">
+                {(mostrarSublimite ? (['sublimite', 'limite'] as const) : (['limite'] as const)).map((col) => (
+                  <th
+                    key={col}
+                    aria-sort={ordemEfetiva === col ? 'descending' : 'none'}
+                    className="px-3 py-3 text-left font-semibold text-gray-600"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setOrdem(col)}
+                      title="Ordenar da mais próxima do limite para a mais distante"
+                      className={`text-left hover:text-blue-700 ${ordemEfetiva === col ? 'text-blue-700' : ''}`}
+                    >
+                      <span className="whitespace-nowrap">
+                        {col === 'sublimite' ? 'Sublimite R$ 3,6 mi' : 'Limite R$ 4,8 mi'}
+                        {ordemEfetiva === col && <span aria-hidden> ▼</span>}
+                      </span>
+                      <div className="text-[10px] font-normal text-gray-400 mt-0.5">
+                        sobre a RBA (jan–{labelCompetencia(dados?.bdref ?? null).split('/')[0]})
+                      </div>
+                    </button>
+                  </th>
+                ))}
+                <th className="px-3 py-3 text-left font-semibold text-gray-600">
                   Situação
                   <div className="text-[10px] font-normal text-gray-400 mt-0.5">
                     quando muda
@@ -2062,36 +2311,29 @@ export default function CotaAprendizagemTab() {
                 {/* "Sujeita?" e não "precisa contratar?": o porte só coloca a
                     empresa dentro da regra. Quantos aprendizes — ou se algum —
                     sai da análise de CBO, que é do Departamento Pessoal. */}
-                <th className="px-4 py-3 text-center font-semibold text-gray-600">
+                <th className="px-3 py-3 text-center font-semibold text-gray-600">
                   Aprendiz
                   <div className="text-[10px] font-normal text-gray-400 mt-0.5">sujeita?</div>
                 </th>
-                <th className="px-4 py-3 text-left font-semibold text-gray-600">Ressalvas</th>
+                <th className="px-3 py-3 text-left font-semibold text-gray-600">Ressalvas</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 bg-white">
-              {clientesFiltrados.map((c) => {
-                // Percentual medido contra o teto da faixa DA EMPRESA — para
-                // uma ME o teto é 360 mil, para uma EPP é 4,8 mi. Medir todo
-                // mundo contra o mesmo limite não diria nada sobre nenhuma.
-                const pct =
-                  c.diagnostico.percentualDoLimite !== null
-                    ? Math.min(c.diagnostico.percentualDoLimite, 150)
-                    : null;
+              {clientesOrdenados.map((c) => {
                 return (
                   <tr
                     key={c.id}
                     onClick={() => abrirHistorico(c.id)}
                     className={`cursor-pointer hover:bg-blue-50/50 transition-colors ${c.mudou ? 'bg-red-50/40' : ''}`}
                   >
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-3">
                       <div className="font-medium text-gray-800">{c.razao_social}</div>
                       <div className="text-xs text-gray-500">
                         {formatCNPJ(c.cnpj)}
                         {c.codigo_sci ? ` · SCI ${c.codigo_sci}` : ''}
                       </div>
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-3">
                       <CelulaPorte
                         declarado={normalizarPorteDeclarado(c.porte_declarado)}
                         apurado={c.porte}
@@ -2099,17 +2341,25 @@ export default function CotaAprendizagemTab() {
                         sociedadeAdvogados={c.sociedade_advogados}
                       />
                     </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">{moeda(c.rbaa)}</td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">{moeda(c.rba)}</td>
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-3 text-right whitespace-nowrap">{moeda(c.rbaa)}</td>
+                    <td className="px-3 py-3 text-right whitespace-nowrap">{moeda(c.rba)}</td>
+                    {mostrarSublimite && (
+                      <td className="px-3 py-3">
+                        <CelulaSublimite c={c} />
+                      </td>
+                    )}
+                    <td className="px-3 py-3">
+                      <CelulaLimite c={c} />
+                    </td>
+                    <td className="px-3 py-3">
                       <SituacaoCelula
                         diagnostico={c.diagnostico}
-                        pct={pct}
+                        pct={null}
                         declarado={normalizarPorteDeclarado(c.porte_declarado)}
                         sociedadeAdvogados={c.sociedade_advogados}
                       />
                     </td>
-                    <td className="px-4 py-3 text-center">
+                    <td className="px-3 py-3 text-center">
                       {c.sujeita_cota === null ? (
                         <span
                           className="text-xs font-medium text-amber-700"
@@ -2137,7 +2387,7 @@ export default function CotaAprendizagemTab() {
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-3 py-3">
                       <div className="flex flex-wrap gap-1">
                         {!c.dado_confiavel && (
                           <span

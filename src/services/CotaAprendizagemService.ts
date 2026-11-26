@@ -45,6 +45,7 @@ import {
   detectarEventos,
   diagnosticar,
   divergenciaComSimples,
+  avaliarSublimite,
   ehConsorcio,
   ehSociedadeDeAdvogados,
   receitaZeradaSuspeita,
@@ -58,6 +59,7 @@ import {
   type ResultadoClassificacao,
   type Evento,
   type Diagnostico,
+  type Sublimite,
 } from './cotaAprendizagem.rules';
 
 const execAsync = promisify(exec);
@@ -183,6 +185,13 @@ export interface LinhaClassificacao extends ClienteCota {
    * reapurar nem migrar nada.
    */
   diagnostico: Diagnostico;
+  /** Regime do cadastro — o sublimite só vale para optante do Simples. */
+  regime_tributario: string | null;
+  /**
+   * Sublimite de R$ 3,6 mi (ICMS/ISS fora do DAS). Derivado na leitura a partir
+   * do faturamento mensal, como o diagnóstico: não é coluna, não pede migração.
+   */
+  sublimite: Sublimite;
 }
 
 export interface ResumoSincronizacao {
@@ -1138,7 +1147,7 @@ export class CotaAprendizagemService {
     // PJ na tela, no e-mail e na planilha.
     const rows = await executeQuery<any>(
       `SELECT cc.*, c.razao_social, c.cnpj_limpo, c.codigo_sci, c.uf, c.porte AS porte_declarado,
-              c.abertura, c.natureza_juridica, c.atividade_principal_code,
+              c.abertura, c.natureza_juridica, c.atividade_principal_code, c.regime_tributario,
               c.atividade_principal_text
        FROM cota_classificacao_mensal cc
        INNER JOIN clientes c ON c.id = cc.cliente_id
@@ -1158,6 +1167,27 @@ export class CotaAprendizagemService {
        ORDER BY cc.mudou DESC, cc.sujeita_cota DESC, c.razao_social ASC`,
       [alvo]
     );
+
+    // Faturamento do ano da competência, em lote, para o sublimite. Uma consulta
+    // só para a tela inteira.
+    const mesesPorCliente = new Map<string, MesReceita[]>();
+    if (rows.length > 0) {
+      const anoAlvo = Math.floor(Number(alvo) / 100);
+      const mesAlvo = Number(alvo) % 100;
+      const ids = rows.map((r) => r.cliente_id);
+      const fat = await executeQuery<any>(
+        `SELECT cliente_id, mes, faturamento FROM cota_faturamento_mensal
+         WHERE ano = ? AND mes <= ? AND cliente_id IN (${ids.map(() => '?').join(',')})`,
+        [anoAlvo, mesAlvo, ...ids]
+      );
+      for (const f of fat) {
+        if (!mesesPorCliente.has(f.cliente_id)) mesesPorCliente.set(f.cliente_id, []);
+        mesesPorCliente.get(f.cliente_id)!.push({
+          mes: Number(f.mes),
+          centavos: parseValorParaCentavos(f.faturamento),
+        });
+      }
+    }
 
     const clientes: LinhaClassificacao[] = rows.map((r) => ({
       id: r.cliente_id,
@@ -1199,6 +1229,15 @@ export class CotaAprendizagemService {
       mudou: Number(r.mudou) === 1,
       eventos: [],
       diagnostico: diagnosticarDaLinha(r),
+      regime_tributario: r.regime_tributario ?? null,
+      sublimite: avaliarSublimite({
+        ano: Number(r.ano),
+        regimeTributario: r.regime_tributario,
+        rbaaCentavos:
+          r.rbaa === null || r.rbaa === undefined ? null : parseValorParaCentavos(r.rbaa),
+        mesesAnoCorrente: mesesPorCliente.get(r.cliente_id) ?? [],
+        ateMes: Number(r.mes),
+      }),
     }));
 
     return {

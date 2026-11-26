@@ -7,6 +7,8 @@ import CotaAprendizagemTab, {
   normalizarPorteDeclarado,
   divergenciaCadastro,
   SELO_REVISAO,
+  acimaDoSublimite,
+  ordenarPorProximidade,
 } from '../CotaAprendizagemTab';
 import type { Classificacao, LinhaClassificacao } from '../../../services/cotaAprendizagem';
 
@@ -1325,5 +1327,155 @@ describe('cadastro da Receita × porte apurado', () => {
     // é o cartão, e é por ele que a asserção pergunta.
     expect(screen.queryByRole('button', { name: /Sem dados/ })).toBeNull();
     expect(screen.getByRole('option', { name: 'Sem dados' })).toBeInTheDocument();
+  });
+
+  describe('sublimite de R$ 3,6 mi', () => {
+    const sub = (situacao: any, dataEfeito: string | null = null) => ({
+      situacao,
+      mesExcesso: null,
+      mesExcesso20pct: null,
+      dataEfeito,
+      folgaCentavos: null,
+      resumo: 'resumo do sublimite',
+    });
+
+    it('acimaDoSublimite conta fora no ano, sai em janeiro e saiu no ano', () => {
+      expect(acimaDoSublimite({ sublimite: sub('FORA_NO_ANO') })).toBe(true);
+      expect(acimaDoSublimite({ sublimite: sub('SAI_EM_JANEIRO') })).toBe(true);
+      expect(acimaDoSublimite({ sublimite: sub('SAIU_NO_ANO') })).toBe(true);
+      expect(acimaDoSublimite({ sublimite: sub('DENTRO') })).toBe(false);
+      expect(acimaDoSublimite({ sublimite: sub('NAO_SE_APLICA') })).toBe(false);
+      expect(acimaDoSublimite({ sublimite: sub('INDETERMINADO') })).toBe(false);
+      expect(acimaDoSublimite({})).toBe(false);
+    });
+
+    it('quem saiu do DAS dentro do ano ganha faixa própria com a data', async () => {
+      mockClassificacao.mockResolvedValue(
+        resposta([
+          linha({ rba: 4500000, sublimite: sub('SAIU_NO_ANO', '2026-06-01') }),
+          linha({ id: 'c2', razao_social: 'OUTRA LTDA', sublimite: sub('SAI_EM_JANEIRO', '2027-01-01') }),
+        ])
+      );
+      render(<CotaAprendizagemTab />);
+      await waitFor(() => {
+        expect(screen.getByText(/1 cliente passou do sublimite/)).toBeInTheDocument();
+      });
+      expect(screen.getAllByText(/01\/06\/2026/).length).toBeGreaterThan(0);
+      // A de janeiro não entra na faixa do "já vale".
+      expect(screen.queryByText(/clientes passaram do sublimite/)).not.toBeInTheDocument();
+    });
+
+    it('o cartão do sublimite filtra a tabela', async () => {
+      mockClassificacao.mockResolvedValue(
+        resposta([
+          linha({ sublimite: sub('SAI_EM_JANEIRO', '2027-01-01') }),
+          linha({ id: 'c2', razao_social: 'DENTRO LTDA', sublimite: sub('DENTRO') }),
+        ])
+      );
+      render(<CotaAprendizagemTab />);
+      await waitFor(() => {
+        expect(screen.getByText('DENTRO LTDA')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByRole('button', { name: /^Sublimite\s*\d/ }));
+      expect(screen.queryByText('DENTRO LTDA')).not.toBeInTheDocument();
+      expect(screen.getByText('EMPRESA TESTE LTDA')).toBeInTheDocument();
+      expect(screen.getByText(/sai do DAS em 1º\/jan/)).toBeInTheDocument();
+    });
+  });
+
+  describe('ordenação por proximidade do limite', () => {
+    const sub = (situacao: any) => ({
+      situacao,
+      mesExcesso: null,
+      mesExcesso20pct: null,
+      dataEfeito: null,
+      folgaCentavos: null,
+      resumo: '',
+    });
+    const nomes = (l: LinhaClassificacao[]) => l.map((c) => c.razao_social);
+
+    it('limite de R$ 4,8 mi: mais perto primeiro, quem já entrou o ano como Demais no fim', () => {
+      const lista = [
+        linha({ razao_social: 'LONGE', rba: 500_000 }),
+        linha({ razao_social: 'JA DEMAIS', porte: 'DEMAIS', porte_base: 'DEMAIS', rba: 9_000_000 }),
+        linha({ razao_social: 'PASSOU', rba: 5_000_000, excede_teto_epp: true }),
+        linha({ razao_social: 'PERTO', rba: 4_500_000 }),
+        linha({ razao_social: 'SEM RECEITA', rba: null }),
+      ];
+      expect(nomes(ordenarPorProximidade(lista, 'limite'))).toEqual([
+        'PASSOU',
+        'PERTO',
+        'LONGE',
+        'JA DEMAIS',
+        'SEM RECEITA',
+      ]);
+    });
+
+    it('sublimite: quem já está fora do DAS em cima, fora do Simples no fim', () => {
+      const lista = [
+        linha({ razao_social: 'FORA DO SIMPLES', rba: 4_000_000, sublimite: sub('NAO_SE_APLICA') }),
+        linha({ razao_social: 'LONGE', rba: 800_000, sublimite: sub('DENTRO') }),
+        linha({ razao_social: 'FORA DESDE JAN', rba: 2_000_000, sublimite: sub('FORA_NO_ANO') }),
+        linha({ razao_social: 'PERTO', rba: 3_400_000, sublimite: sub('DENTRO') }),
+      ];
+      expect(nomes(ordenarPorProximidade(lista, 'sublimite'))).toEqual([
+        'FORA DESDE JAN',
+        'PERTO',
+        'LONGE',
+        'FORA DO SIMPLES',
+      ]);
+    });
+
+    it('não altera a lista recebida', () => {
+      const lista = [linha({ razao_social: 'A', rba: 1 }), linha({ razao_social: 'B', rba: 2 })];
+      ordenarPorProximidade(lista, 'limite');
+      expect(nomes(lista)).toEqual(['A', 'B']);
+    });
+  });
+
+  describe('coluna do sublimite só com o filtro Simples Nacional', () => {
+    const sub = (situacao: any) => ({
+      situacao,
+      mesExcesso: null,
+      mesExcesso20pct: null,
+      dataEfeito: null,
+      folgaCentavos: null,
+      resumo: '',
+    });
+    const dados = () =>
+      resposta([
+        linha({ razao_social: 'OPTANTE LTDA', regime_tributario: 'SIMPLES NACIONAL', rba: 3_000_000, sublimite: sub('DENTRO') }),
+        linha({ id: 'c2', razao_social: 'PRESUMIDO LTDA', regime_tributario: 'LUCRO PRESUMIDO', sublimite: sub('NAO_SE_APLICA') }),
+      ]);
+    const filtroSituacao = () => screen.getByDisplayValue('Todas as situações') as HTMLSelectElement;
+
+    it('sem o filtro, a coluna não aparece', async () => {
+      mockClassificacao.mockResolvedValue(dados());
+      render(<CotaAprendizagemTab />);
+      await waitFor(() => expect(screen.getByText('OPTANTE LTDA')).toBeInTheDocument());
+      expect(screen.queryByRole('columnheader', { name: /Sublimite R\$ 3,6 mi/ })).not.toBeInTheDocument();
+      expect(screen.getByRole('columnheader', { name: /Limite R\$ 4,8 mi/ })).toBeInTheDocument();
+    });
+
+    it('com Simples Nacional: só optantes, coluna visível e ordenada por ela', async () => {
+      mockClassificacao.mockResolvedValue(dados());
+      render(<CotaAprendizagemTab />);
+      await waitFor(() => expect(screen.getByText('OPTANTE LTDA')).toBeInTheDocument());
+      fireEvent.change(filtroSituacao(), { target: { value: 'simples' } });
+      expect(screen.queryByText('PRESUMIDO LTDA')).not.toBeInTheDocument();
+      const cab = screen.getByRole('columnheader', { name: /Sublimite R\$ 3,6 mi/ });
+      expect(cab).toHaveAttribute('aria-sort', 'descending');
+      expect(screen.getByText('83% do sublimite')).toBeInTheDocument();
+    });
+
+    it('ao tirar o filtro, a coluna some de novo', async () => {
+      mockClassificacao.mockResolvedValue(dados());
+      render(<CotaAprendizagemTab />);
+      await waitFor(() => expect(screen.getByText('OPTANTE LTDA')).toBeInTheDocument());
+      fireEvent.change(filtroSituacao(), { target: { value: 'simples' } });
+      fireEvent.change(screen.getByDisplayValue('Simples Nacional'), { target: { value: 'todos' } });
+      expect(screen.queryByRole('columnheader', { name: /Sublimite R\$ 3,6 mi/ })).not.toBeInTheDocument();
+      expect(screen.getByRole('columnheader', { name: /Limite R\$ 4,8 mi/ })).toHaveAttribute('aria-sort', 'descending');
+    });
   });
 });

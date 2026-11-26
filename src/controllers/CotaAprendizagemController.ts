@@ -36,6 +36,16 @@ function dataParaCelula(iso: string | null): Date | string {
  * igual à tela — quem abre o Excel está conferindo obrigação fiscal, não lendo
  * enum de sistema.
  */
+/** Sublimite de R$ 3,6 mi: o mesmo texto da tela. "Não se aplica" fica em branco. */
+const ROTULO_SUBLIMITE: Record<string, string> = {
+  NAO_SE_APLICA: '',
+  DENTRO: 'Dentro',
+  FORA_NO_ANO: 'Fora do DAS desde janeiro',
+  SAI_EM_JANEIRO: 'Sai do DAS em 1º de janeiro',
+  SAIU_NO_ANO: 'Saiu do DAS no ano',
+  INDETERMINADO: 'A conferir',
+};
+
 const ROTULO_MOTIVO: Record<string, string> = {
   RBAA: 'Receita do ano anterior',
   EXCESSO_20PCT: 'Excedeu os 20%',
@@ -331,6 +341,18 @@ export class CotaAprendizagemController {
           titulo: 'Mês que passou de R$ 5,76 mi',
           valor: (c) => c.mes_excesso_20pct ?? '',
           fmt: { align: 'center', width: 14 },
+        },
+
+        // ── Sublimite do Simples (ICMS/ISS fora do DAS) ──
+        {
+          titulo: 'Sublimite R$ 3,6 mi',
+          valor: (c) => ROTULO_SUBLIMITE[c.sublimite?.situacao] ?? '',
+          fmt: { align: 'center', width: 24 },
+        },
+        {
+          titulo: 'ICMS/ISS fora do DAS a partir de',
+          valor: (c) => dataParaCelula(c.sublimite?.dataEfeito ?? null),
+          fmt: { numFmt: 'dd/mm/yyyy', align: 'center', width: 16 },
         },
 
         // ── Movimento do mês ──

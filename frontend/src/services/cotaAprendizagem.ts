@@ -29,6 +29,25 @@ export interface Diagnostico {
   sujeitaCota: boolean | null;
 }
 
+/** Sublimite de R$ 3,6 mi do Simples: passou, o ICMS/ISS sai do DAS. */
+export type SituacaoSublimite =
+  | 'NAO_SE_APLICA'
+  | 'DENTRO'
+  | 'FORA_NO_ANO'
+  | 'SAI_EM_JANEIRO'
+  | 'SAIU_NO_ANO'
+  | 'INDETERMINADO';
+
+export interface Sublimite {
+  situacao: SituacaoSublimite;
+  mesExcesso: number | null;
+  mesExcesso20pct: number | null;
+  /** A partir de quando o ICMS/ISS é recolhido fora do DAS. */
+  dataEfeito: string | null;
+  folgaCentavos: number | null;
+  resumo: string;
+}
+
 export interface LinhaClassificacao {
   id: string;
   razao_social: string;
@@ -65,6 +84,9 @@ export interface LinhaClassificacao {
   porte_anterior: Porte | null;
   mudou: boolean;
   diagnostico: Diagnostico;
+  regime_tributario?: string | null;
+  /** Ausente em respostas de versões antigas da API. */
+  sublimite?: Sublimite;
 }
 
 export interface ResumoClassificacao {
