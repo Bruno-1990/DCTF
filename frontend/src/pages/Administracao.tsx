@@ -2293,15 +2293,17 @@ const Administracao: React.FC = () => {
         <div className="flex items-start mb-4">
           <UserGroupIcon className="h-6 w-6 text-amber-600 mr-3 mt-1" />
           <div className="flex-1">
-            <h2 className="text-xl font-semibold text-amber-900 mb-2">Participação societária: consulta obrigatória do mês</h2>
+            <h2 className="text-xl font-semibold text-amber-900 mb-2">Participação societária pela Situação Fiscal</h2>
             <p className="text-sm text-amber-800">
-              Consulta no SERPRO a Situação Fiscal das empresas que ainda não têm a do mês corrente, para a aba
-              Participação poder atualizar os sócios. Cada empresa é uma consulta cobrada. Na aba Participação o
-              lote só é acompanhado: iniciar e parar ficam aqui.
+              Consulta no SERPRO a Situação Fiscal de quem ainda não tem a do mês (cada empresa é uma consulta
+              cobrada) e grava no cadastro os percentuais e CPFs que ela traz. Na aba Participação isso é só
+              consulta: lá ninguém dispara o lote nem grava em lote.
             </p>
           </div>
         </div>
-        <AtualizarParticipacaoSitf modo="admin" onAtualizados={() => undefined} />
+        <div className="bg-white rounded-xl border border-amber-200 p-4">
+          <AtualizarParticipacaoSitf modo="admin" onAtualizados={() => undefined} />
+        </div>
       </div>
 
       {/* Seção de Consulta em Lote de Situação Fiscal */}

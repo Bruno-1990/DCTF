@@ -3,7 +3,7 @@
  */
 import express from 'express';
 import request from 'supertest';
-import { requireAdmin } from '../../src/middleware/requireAdmin';
+import { requireAdmin, requireAdminParaVariosClientes } from '../../src/middleware/requireAdmin';
 import { emitirToken } from '../../src/services/AdminAuthService';
 
 const SEGREDO = 'segredo-de-teste-com-mais-de-32-caracteres!!';
@@ -64,6 +64,57 @@ describe('requireAdmin', () => {
     const r = await request(a).post('/acao');
     expect(r.status).toBe(503);
     expect(r.body.code).toBe('ADMIN_NOT_CONFIGURED');
+    expect(acao).not.toHaveBeenCalled();
+  });
+});
+
+describe('requireAdminParaVariosClientes (gravar a participação)', () => {
+  const envOriginal = { ...process.env };
+
+  beforeEach(() => {
+    process.env['ADMIN_PASSWORD'] = 'senha-de-teste-123';
+    process.env['ADMIN_TOKEN_SECRET'] = SEGREDO;
+  });
+
+  afterEach(() => {
+    process.env = { ...envOriginal };
+  });
+
+  function appAplicar() {
+    const a = express();
+    a.use(express.json());
+    const acao = jest.fn((_req, res) => res.json({ ok: true }));
+    a.post('/aplicar', requireAdminParaVariosClientes, acao);
+    return { a, acao };
+  }
+
+  it('uma empresa (atualizar do card) passa sem credencial', async () => {
+    const { a, acao } = appAplicar();
+    const r = await request(a).post('/aplicar').send({ clienteIds: ['c1'] });
+    expect(r.status).toBe(200);
+    expect(acao).toHaveBeenCalledTimes(1);
+  });
+
+  it('várias empresas de uma vez exigem administrador', async () => {
+    const { a, acao } = appAplicar();
+    const r = await request(a).post('/aplicar').send({ clienteIds: ['c1', 'c2'] });
+    expect(r.status).toBe(401);
+    expect(r.body.code).toBe('ADMIN_REQUIRED');
+    expect(acao).not.toHaveBeenCalled();
+  });
+
+  it('várias empresas com credencial passam', async () => {
+    const { a, acao } = appAplicar();
+    const { token } = emitirToken();
+    const r = await request(a).post('/aplicar').set('Authorization', `Bearer ${token}`).send({ clienteIds: ['c1', 'c2'] });
+    expect(r.status).toBe(200);
+    expect(acao).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[{}], [{ clienteIds: 'c1' }], [{ clienteIds: [] }]])('corpo fora do formato %p não escapa da trava', async (corpo) => {
+    const { a, acao } = appAplicar();
+    const r = await request(a).post('/aplicar').send(corpo);
+    expect(r.status).toBe(401);
     expect(acao).not.toHaveBeenCalled();
   });
 });

@@ -44,6 +44,10 @@ import ExcelJS from 'exceljs';
 import { exibirBeneficios, nomeExibicaoBeneficio, useNomesExibicaoBeneficio } from '../utils/beneficioExibicao';
 import jsPDF from 'jspdf';
 
+/** Cliente com sócio fora do cartão CNPJ cuja saída ainda não foi confirmada. */
+const temSaidaDeSocioAConfirmar = (c: any): boolean =>
+  (c.socios || []).some((s: any) => s.ausente_no_cartao === true || s.ausente_no_cartao === 1);
+
 /** Prefixo fixo do caminho de rede; o usuário informa apenas o nome da pasta após este caminho. */
 const PREFIXO_PASTA_REDE = '\\\\192.168.0.9\\Clientes\\';
 
@@ -611,7 +615,8 @@ const Clientes: React.FC = () => {
   const [showModalResultado, setShowModalResultado] = useState(false);
   const [loadingParticipacao, setLoadingParticipacao] = useState(false);
   const [searchParticipacao, setSearchParticipacao] = useState('');
-  const [ordenacaoParticipacao, setOrdenacaoParticipacao] = useState<'a-z' | 'cnpj' | 'codigo-sci' | 'faltantes' | 'sem-registro' | 'capital-zerado' | 'divergente' | 'e-bef' | 'socios-sem-doc'>('a-z');
+  const [conferenciaSitfAberta, setConferenciaSitfAberta] = useState(false);
+  const [ordenacaoParticipacao, setOrdenacaoParticipacao] = useState<'a-z' | 'codigo-sci' | 'faltantes' | 'saida-a-confirmar' | 'sem-registro' | 'capital-zerado' | 'divergente' | 'socios-sem-doc'>('a-z');
   const [ordenacaoClientes, setOrdenacaoClientes] = useState<'a-z' | 'cnpj' | 'codigo-sci' | 'sem-cod-sci' | 'beneficio-fiscal' | 'sem-reg-trib' | 'itens-faltantes'>('a-z');
   // Filtro secundário por tipo de benefício (só na aba "Benefício Fiscal"). 'todos' = sem filtro.
   const [filtroTipoBeneficio, setFiltroTipoBeneficio] = useState<string>('todos');
@@ -1800,13 +1805,9 @@ const Clientes: React.FC = () => {
           // Tolerância de R$ 0.10 para arredondamentos em múltiplos cálculos
           const valoresOk = capitalSocialNum > 0 && Math.abs(somaValores - capitalSocialNum) < 0.10;
           return !percentuaisOk || !valoresOk;
-        } else if (ordenacaoParticipacao === 'e-bef') {
-          // Empresas com ao menos um sócio PJ (CNPJ) no quadro societário
-          const socios = c.socios || [];
-          return socios.some(s => {
-            const doc = (s.cpf || '').replace(/\D/g, '');
-            return doc.length === 14; // CNPJ tem 14 dígitos
-          });
+        } else if (ordenacaoParticipacao === 'saida-a-confirmar') {
+          // Sócio que não consta mais no cartão CNPJ esperando alguém confirmar a saída
+          return temSaidaDeSocioAConfirmar(c);
         } else if (ordenacaoParticipacao === 'socios-sem-doc') {
           // Empresas com ao menos um sócio SEM CPF/CNPJ preenchido
           // (para gerar a Situação Fiscal e atualizar o documento do sócio)
@@ -5244,15 +5245,11 @@ const Clientes: React.FC = () => {
         </>
       )}
 
-      {activeTab === 'participacao' && !showForm && !visualizandoCliente && (
-        <AtualizarParticipacaoSitf onAtualizados={recarregarClientesParticipacao} onConsultas={setConsultaSitfPorCliente} />
-      )}
-
       {/* Barra de Busca e Ações - Não exibir nas abas e-BEF, CNAE e Cota (que têm busca própria), nem quando o formulário estiver aberto, nem quando estiver visualizando cliente */}
       {activeTab !== 'e-bef' && activeTab !== 'cnae' && activeTab !== 'cota-aprendizagem' && !showForm && !visualizandoCliente && (
       <div className="bg-white rounded-2xl shadow-md border border-gray-100 p-6 mb-6 backdrop-blur-sm bg-opacity-95">
         <div className="flex flex-col md:flex-row md:flex-wrap gap-4 items-start md:items-center justify-between">
-          <div className={`flex-1 min-w-[260px] ${activeTab === 'faturamento-sci' ? 'max-w-2xl' : 'max-w-md'} w-full`}>
+          <div className={`flex-1 ${activeTab === 'participacao' ? 'min-w-[200px]' : 'min-w-[260px]'} ${activeTab === 'faturamento-sci' ? 'max-w-2xl' : 'max-w-md'} w-full`}>
             <label className="flex items-center gap-2 text-sm font-semibold text-gray-700 mb-2 h-5">
               <MagnifyingGlassIcon className="h-4 w-4 text-blue-600" />
               Buscar Cliente
@@ -5554,7 +5551,7 @@ const Clientes: React.FC = () => {
           )}
           {activeTab === 'participacao' && (
             <>
-              <div className="w-full md:w-64">
+              <div className="w-full md:w-60">
                 <label className="flex items-center gap-2 text-sm font-semibold text-gray-700 mb-2 h-5">
                   <FunnelIcon className="h-4 w-4 text-amber-600" />
                   Ordenar / Filtrar
@@ -5566,13 +5563,12 @@ const Clientes: React.FC = () => {
                     className="w-full pl-10 pr-10 h-12 border-2 border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-amber-500 transition-all duration-200 bg-white shadow-sm hover:shadow-md appearance-none cursor-pointer font-medium text-gray-700 hover:border-amber-300"
                   >
                     <option value="a-z">A → Z</option>
-                    <option value="cnpj">CNPJ ↑</option>
                     <option value="codigo-sci">Código SCI ↑</option>
                     <option value="faltantes">Informações Faltantes</option>
+                    <option value="saida-a-confirmar">Saída de Sócio a Confirmar</option>
                     <option value="sem-registro">Sem Registro</option>
                     <option value="capital-zerado">Capital Social Zerado</option>
                     <option value="divergente">Divergente</option>
-                    <option value="e-bef">e-BEF</option>
                     <option value="socios-sem-doc">Sócios Sem CPF/CNPJ</option>
                   </select>
                   <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
@@ -5583,7 +5579,7 @@ const Clientes: React.FC = () => {
                   </div>
                 </div>
               </div>
-              <div className="w-full md:w-72 socio-filter-container">
+              <div className="w-full md:w-60 socio-filter-container">
                 <label className="flex items-center gap-2 text-sm font-semibold text-gray-700 mb-2 h-5">
                   <MagnifyingGlassIcon className="h-4 w-4 text-blue-600" />
                   Sócio (filtro)
@@ -5663,7 +5659,21 @@ const Clientes: React.FC = () => {
                   )}
                 </div>
               </div>
-              <div className="flex items-end">
+              <div className="flex items-end gap-3 shrink-0 md:self-end">
+                <button
+                  type="button"
+                  onClick={() => setConferenciaSitfAberta((v) => !v)}
+                  aria-expanded={conferenciaSitfAberta}
+                  title="Ver o que a Situação Fiscal do mês mudaria no quadro de cada empresa (só consulta)"
+                  className={`h-12 px-4 rounded-xl font-semibold transition-all duration-300 flex items-center gap-2 border-2 ${
+                    conferenciaSitfAberta
+                      ? 'bg-amber-500 border-amber-500 text-white shadow-lg shadow-amber-500/30'
+                      : 'bg-white border-amber-300 text-amber-800 hover:bg-amber-50'
+                  }`}
+                >
+                  <ClipboardDocumentCheckIcon className="h-5 w-5" />
+                  Conferir Situação Fiscal
+                </button>
                 <button
                   type="button"
                   onClick={handleRelatorioParticipacao}
@@ -5970,6 +5980,15 @@ const Clientes: React.FC = () => {
       </div>
       )}
 
+      {/* Conferência com a Situação Fiscal (só consulta; gravar em lote é na Administração) */}
+      {activeTab === 'participacao' && !showForm && !visualizandoCliente && (
+        <AtualizarParticipacaoSitf
+          aberto={conferenciaSitfAberta}
+          onFechar={() => setConferenciaSitfAberta(false)}
+          onAtualizados={recarregarClientesParticipacao}
+          onConsultas={setConsultaSitfPorCliente}
+        />
+      )}
 
       {activeTab === 'clientes' && showForm && (
         <div className="bg-white rounded-2xl shadow-xl border border-gray-100 overflow-hidden mb-6 animate-in fade-in slide-in-from-top-4 duration-300">
@@ -8458,13 +8477,9 @@ const Clientes: React.FC = () => {
                   
                   // Retornar true se houver divergência (percentuais OU valores não batem)
                   return !percentuaisOk || !valoresOk;
-                } else if (ordenacaoParticipacao === 'e-bef') {
-                  // Empresas com ao menos um sócio PJ (CNPJ) no quadro societário
-                  const socios = c.socios || [];
-                  return socios.some(s => {
-                    const doc = (s.cpf || '').replace(/\D/g, '');
-                    return doc.length === 14; // CNPJ tem 14 dígitos
-                  });
+                } else if (ordenacaoParticipacao === 'saida-a-confirmar') {
+                  // Sócio que não consta mais no cartão CNPJ esperando alguém confirmar a saída
+                  return temSaidaDeSocioAConfirmar(c);
                 } else if (ordenacaoParticipacao === 'socios-sem-doc') {
                   // Empresas com ao menos um sócio SEM CPF/CNPJ preenchido
                   // (para gerar a Situação Fiscal e atualizar o documento do sócio)
@@ -8481,15 +8496,11 @@ const Clientes: React.FC = () => {
               .sort((a, b) => {
                 const nomeA = (a.razao_social || a.nome || '').toLowerCase();
                 const nomeB = (b.razao_social || b.nome || '').toLowerCase();
-                const cnpjA = a.cnpj_limpo || a.cnpj || '';
-                const cnpjB = b.cnpj_limpo || b.cnpj || '';
                 const codigoSciA = String(a.codigo_sci || '').trim();
                 const codigoSciB = String(b.codigo_sci || '').trim();
                 
                 if (ordenacaoParticipacao === 'a-z') {
                   return nomeA.localeCompare(nomeB);
-                } else if (ordenacaoParticipacao === 'cnpj') {
-                  return cnpjA.localeCompare(cnpjB);
                 } else if (ordenacaoParticipacao === 'codigo-sci') {
                   const numA = parseInt(codigoSciA, 10) || 0;
                   const numB = parseInt(codigoSciB, 10) || 0;

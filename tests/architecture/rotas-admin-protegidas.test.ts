@@ -47,7 +47,12 @@ describe('Rotas da Administração exigem administrador no servidor', () => {
     const m = txt.match(declaracao);
     expect(m).not.toBeNull();
     expect(m![1].trim().startsWith('requireAdmin')).toBe(true);
-    expect(txt).toMatch(/import\s*\{\s*requireAdmin\s*\}\s*from\s*['"]\.\.\/middleware\/requireAdmin['"]/);
+    expect(txt).toMatch(/import\s*\{[^}]*\brequireAdmin\b[^}]*\}\s*from\s*['"]\.\.\/middleware\/requireAdmin['"]/);
+  });
+
+  it('gravar a participação de várias empresas exige administrador (uma só, do card, não)', () => {
+    const txt = semComentarios(path.join(SRC, 'routes', 'participacao-sitf.ts'));
+    expect(txt).toMatch(/router\.post\(\s*['"]\/aplicar['"]\s*,\s*requireAdminParaVariosClientes\s*,/);
   });
 
   it('o login da Administração está montado em /api/admin', () => {

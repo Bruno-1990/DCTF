@@ -51,16 +51,26 @@ interface Props {
   /** Data da Situação Fiscal de quem está em dia com ela, por cliente (atualiza ao vivo). */
   onConsultas?: (consultadoEm: Record<string, string | null>) => void;
   /**
-   * 'admin': só a consulta obrigatória em lote (iniciar, acompanhar, parar), para a Administração.
-   * 'participacao' (padrão): prévia e aplicação; o lote só é acompanhado, sem iniciar nem parar.
+   * 'admin': consulta obrigatória em lote (iniciar, acompanhar, parar) e gravação no cadastro.
+   * 'participacao' (padrão): só consulta. Mostra o que a Situação Fiscal mudaria e acompanha o
+   * lote; não grava nem dispara nada. O botão que abre fica na barra da aba (controlado por fora).
    */
   modo?: 'participacao' | 'admin';
+  /** Só no modo 'participacao': painel aberto e como fechar. */
+  aberto?: boolean;
+  onFechar?: () => void;
 }
 
-export default function AtualizarParticipacaoSitf({ onAtualizados, onConsultas, modo = 'participacao' }: Props) {
+export default function AtualizarParticipacaoSitf({
+  onAtualizados,
+  onConsultas,
+  modo = 'participacao',
+  aberto: abertoProp = false,
+  onFechar,
+}: Props) {
   const ehAdmin = modo === 'admin';
+  const aberto = ehAdmin || abertoProp;
   const toast = useToast();
-  const [aberto, setAberto] = useState(false);
   const [carregando, setCarregando] = useState(false);
   const [aplicando, setAplicando] = useState(false);
   const [itens, setItens] = useState<ItemPrevia[] | null>(null);
@@ -174,11 +184,6 @@ export default function AtualizarParticipacaoSitf({ onAtualizados, onConsultas, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const abrir = () => {
-    setAberto(true);
-    if (!itens && !carregando) void carregar();
-  };
-
   const contagem = useMemo(() => {
     const t: Record<SituacaoParticipacao, number> = { atualizar: 0, revisar: 0, em_dia: 0, desatualizada: 0, sem_sitf: 0 };
     for (const i of itens ?? []) t[i.situacao]++;
@@ -275,7 +280,7 @@ export default function AtualizarParticipacaoSitf({ onAtualizados, onConsultas, 
   const loteRodando = lote?.status === 'em_andamento';
   const quando = (v: string | null) =>
     v ? new Date(v).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : null;
-  const faixaInterrompido = !loteRodando && interrompido && (
+  const faixaInterrompido = ehAdmin && !loteRodando && interrompido && (
     <div className="mb-3 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900">
       <strong>O lote de Situação Fiscal{interrompido.iniciadoEm ? ` iniciado em ${quando(interrompido.iniciadoEm)}` : ''} parou
       em {interrompido.processados}/{interrompido.total}</strong>: o servidor foi reiniciado no meio
@@ -285,21 +290,16 @@ export default function AtualizarParticipacaoSitf({ onAtualizados, onConsultas, 
         : ' Todas as empresas já têm a Situação Fiscal do mês.'}
     </div>
   );
-  const blocoObrigatoria = itens && precisamConsulta > 0 && !loteRodando && (
+  // Só na Administração: a aba Participação não mostra nem dispara a consulta em lote.
+  const blocoObrigatoria = ehAdmin && itens && precisamConsulta > 0 && !loteRodando && (
     <div className="mb-3 rounded-lg border border-orange-300 bg-orange-50 p-3 text-xs text-orange-900 flex flex-wrap items-center justify-between gap-2">
       <span>
         <strong>Consulta obrigatória de {mesAtual()}:</strong> {precisamConsulta} empresa(s) sem a Situação Fiscal do mês
         ({contagem.desatualizada} desatualizada(s), {contagem.sem_sitf} nunca consultada(s)). Só a Situação Fiscal do mês
         corrente pode atualizar a participação. Cada empresa é uma consulta cobrada ao SERPRO, com ~30 s entre elas
         (cerca de {Math.max(1, Math.round((precisamConsulta * 45) / 60))} min no total).
-        {!ehAdmin && (
-          <>
-            {' '}
-            <strong>A consulta em lote é feita por um administrador, em Administração › Consultas em lote.</strong>
-          </>
-        )}
       </span>
-      {!ehAdmin ? null : confirmandoLote ? (
+      {confirmandoLote ? (
         <div className="w-full rounded-lg border-2 border-orange-500 bg-white p-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
           <span className="text-sm text-gray-900">
             <strong>Confirma iniciar {precisamConsulta} consulta(s) cobradas no SERPRO agora?</strong>
@@ -373,57 +373,15 @@ export default function AtualizarParticipacaoSitf({ onAtualizados, onConsultas, 
     </div>
   );
 
-  if (ehAdmin) {
-    return (
-      <div>
-        {faixaLote}
-        {faixaInterrompido}
-        {blocoObrigatoria}
-        {!itens && carregando && <p className="text-sm text-gray-500 py-2">Verificando quem está sem a Situação Fiscal do mês…</p>}
-        {itens && precisamConsulta === 0 && !loteRodando && (
-          <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
-            Todas as empresas já têm a Situação Fiscal de {mesAtual()}. Nada a consultar.
-          </p>
-        )}
-        {itens && (
-          <button
-            type="button"
-            onClick={() => void carregar()}
-            disabled={carregando}
-            className="mt-2 px-3 py-1.5 text-xs font-semibold rounded-lg border border-gray-300 bg-white hover:bg-gray-50 disabled:opacity-50"
-          >
-            {carregando ? 'Verificando…' : 'Verificar de novo'}
-          </button>
-        )}
-      </div>
-    );
-  }
-
-  if (!aberto) {
-    return (
-      <div className="mb-4">
-        {faixaLote}
-        {faixaInterrompido}
-        {blocoObrigatoria}
-        <div className="flex justify-end">
-        <button
-          type="button"
-          onClick={abrir}
-          className="px-4 py-2 text-sm font-semibold rounded-xl border border-amber-300 text-amber-800 bg-amber-50 hover:bg-amber-100 transition-colors"
-        >
-          Atualizar participação pela Situação Fiscal
-        </button>
-        </div>
-      </div>
-    );
-  }
+  // Aba Participação com o painel fechado: só a barra de progresso, se houver lote rodando.
+  if (!aberto) return faixaLote ? <div className="mb-4">{faixaLote}</div> : null;
 
   return (
-    <div className="bg-white rounded-2xl shadow-md border border-amber-200 p-5 mb-6">
+    <div className={ehAdmin ? '' : 'bg-white rounded-2xl shadow-md border border-amber-200 p-5 mb-6'}>
       <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
         <div>
           <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
-            Atualizar participação pela Situação Fiscal
+            {ehAdmin ? 'Gravar no cadastro' : 'Conferir com a Situação Fiscal'}
             <span
               title={aoVivo ? 'Recebendo as atualizações em tempo real' : 'Sem conexão em tempo real; reconectando…'}
               className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full ${
@@ -435,9 +393,19 @@ export default function AtualizarParticipacaoSitf({ onAtualizados, onConsultas, 
             </span>
           </h3>
           <p className="text-xs text-gray-600 mt-1 max-w-3xl">
-            Só vale a Situação Fiscal consultada em {mesAtual()}: a de meses anteriores fica em &quot;Desatualizada&quot;
-            e precisa ser consultada de novo. Só preenche CPF vazio e atualiza o percentual; não cria nem apaga
-            sócio. Sócio que aparece só de um lado fica em &quot;Revisar&quot;.
+            {ehAdmin ? (
+              <>
+                Só vale a Situação Fiscal consultada em {mesAtual()}: a de meses anteriores fica em
+                &quot;Desatualizada&quot; e precisa ser consultada de novo. Só preenche CPF vazio e atualiza o
+                percentual; não cria nem apaga sócio. Sócio que aparece só de um lado fica em &quot;Revisar&quot;.
+              </>
+            ) : (
+              <>
+                O que a Situação Fiscal de {mesAtual()} mudaria no quadro de cada empresa. Aqui é só consulta:
+                a gravação em lote é feita pela Administração. Para uma empresa, use o botão de atualizar no
+                card dela.
+              </>
+            )}
           </p>
         </div>
         <div className="flex gap-2">
@@ -449,19 +417,26 @@ export default function AtualizarParticipacaoSitf({ onAtualizados, onConsultas, 
           >
             {carregando ? 'Carregando…' : 'Recarregar prévia'}
           </button>
-          <button
-            type="button"
-            onClick={() => setAberto(false)}
-            className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-gray-300 hover:bg-gray-50"
-          >
-            Fechar
-          </button>
+          {!ehAdmin && (
+            <button
+              type="button"
+              onClick={onFechar}
+              className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-gray-300 hover:bg-gray-50"
+            >
+              Fechar
+            </button>
+          )}
         </div>
       </div>
 
       {faixaLote}
       {faixaInterrompido}
       {blocoObrigatoria}
+      {ehAdmin && itens && precisamConsulta === 0 && !loteRodando && (
+        <p className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+          Todas as empresas já têm a Situação Fiscal de {mesAtual()}. Nada a consultar no SERPRO.
+        </p>
+      )}
 
       {itens && (
         <>
@@ -480,7 +455,7 @@ export default function AtualizarParticipacaoSitf({ onAtualizados, onConsultas, 
             ))}
           </div>
 
-          {filtro === 'atualizar' && contagem.atualizar > 0 && (
+          {ehAdmin && filtro === 'atualizar' && contagem.atualizar > 0 && (
             <div className="flex items-center justify-between mb-2">
               <label className="text-xs text-gray-700 flex items-center gap-2">
                 <input
@@ -511,7 +486,7 @@ export default function AtualizarParticipacaoSitf({ onAtualizados, onConsultas, 
                 <LinhaPrevia
                   key={i.clienteId}
                   item={i}
-                  selecionavel={i.situacao === 'atualizar'}
+                  selecionavel={ehAdmin && i.situacao === 'atualizar'}
                   selecionado={selecionados.has(i.clienteId)}
                   onAlternar={() => alternar(i.clienteId)}
                   destaque={destacados[i.clienteId]}

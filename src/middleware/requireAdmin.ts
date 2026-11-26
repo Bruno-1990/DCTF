@@ -26,3 +26,17 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction): v
   }
   next();
 }
+
+/**
+ * Gravar a participação: uma empresa só (o "atualizar" do card, depois de consultar a Situação
+ * Fiscal dela) fica liberada; várias de uma vez é ação da Administração. Corpo fora do formato
+ * também cai na trava, para não escapar por um formato inesperado.
+ */
+export function requireAdminParaVariosClientes(req: Request, res: Response, next: NextFunction): void {
+  const ids = req.body?.clienteIds;
+  if (Array.isArray(ids) && ids.length === 1) {
+    next();
+    return;
+  }
+  requireAdmin(req, res, next);
+}

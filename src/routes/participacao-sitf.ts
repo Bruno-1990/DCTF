@@ -13,7 +13,7 @@ import {
   type EventoParticipacao,
 } from '../services/participacaoSitf/eventos';
 import { fecharLotesOrfaos, ultimoLoteInterrompido } from '../services/participacaoSitf/lotesInterrompidos';
-import { requireAdmin } from '../middleware/requireAdmin';
+import { requireAdmin, requireAdminParaVariosClientes } from '../middleware/requireAdmin';
 
 const router = Router();
 const service = new ParticipacaoSitfService();
@@ -104,7 +104,7 @@ router.post('/fila-consulta', requireAdmin, async (_req, res) => {
   }
 });
 
-router.post('/aplicar', async (req, res) => {
+router.post('/aplicar', requireAdminParaVariosClientes, async (req, res) => {
   const ids = req.body?.clienteIds;
   if (!Array.isArray(ids) || ids.length === 0 || !ids.every((i: unknown) => typeof i === 'string' && i.trim())) {
     return res.status(400).json({ success: false, error: 'Informe clienteIds (lista de ids).' });
