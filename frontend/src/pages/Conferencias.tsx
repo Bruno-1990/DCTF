@@ -270,8 +270,6 @@ export default function Conferencias() {
     );
   }
 
-  const matrizesNaoCadastradas = summary.alertasCadastro?.matrizesNaoCadastradas;
-
   /** Card de grupo: liga/desliga o recorte e abre as seções que têm linha do grupo. */
   const escolherGrupo = (g: GrupoConferencia) => {
     if (!recortePossivel) return;
@@ -325,38 +323,8 @@ export default function Conferencias() {
 
         <AvisosErros erros={summary.erros} />
 
-        {/* Alerta de cadastro (informativo, recolhido): matriz com DCTF coletada fora do cadastro, com filial ativa */}
-        {matrizesNaoCadastradas === null && (
-          <p className="mt-2 text-xs text-gray-400">Alerta de matrizes não cadastradas indisponível.</p>
-        )}
-        {matrizesNaoCadastradas && matrizesNaoCadastradas.length > 0 && (
-          <details className="mt-2 text-xs text-gray-500">
-            <summary
-              className="cursor-pointer hover:text-gray-700"
-              title="Informativo (não soma pendência): a filial declara pela matriz; sem a matriz no cadastro, a DCTFWeb da empresa não é conferida."
-            >
-              {matrizesNaoCadastradas.length === 1
-                ? '1 matriz não cadastrada com filial ativa'
-                : `${matrizesNaoCadastradas.length} matrizes não cadastradas com filial ativa`}
-            </summary>
-            <p className="mt-1 pl-4 text-gray-400">
-              A filial declara pela matriz: sem a matriz no cadastro, a DCTFWeb da empresa não é conferida.
-            </p>
-            <ul className="mt-1 space-y-0.5 pl-4 text-gray-600">
-              {matrizesNaoCadastradas.map((m) => (
-                <li key={m.cnpj}>
-                  <span className="font-mono">{m.cnpj}</span>
-                  {m.razao_social ? ` — ${m.razao_social}` : ''}
-                  <span className="text-gray-400">
-                    {' '}
-                    · filial(is): {m.filiaisAtivas.map((f) => f.cnpj).join(', ')} · {m.totalDeclaracoes} declaração(ões)
-                    {m.ultimoPeriodo ? `, última ${m.ultimoPeriodo}` : ''}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
+        {/* Sem alerta de "matriz não cadastrada": filiais de fora do estado (benefício fiscal)
+            têm a matriz em outro escritório, que transmite a DCTFWeb centralizada. */}
 
         <CardsTotais
           totais={summary.totais}
