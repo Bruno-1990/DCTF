@@ -192,12 +192,10 @@ DCTF_MPC/
 - **Serviços**: `frontend/src/services/conferences.ts`
 
 #### Backend
-- **Controllers**: 
-  - `src/controllers/ConferenceController.ts`
-  - `src/controllers/ConferenciaController.ts`
+- **Serviço**: `src/services/conferences/ConferenceModulesService.ts` (summary modular)
 - **Routes**: 
-  - `src/routes/conferences.ts`
-  - `src/routes/conferencias.ts`
+  - `src/routes/conferencias.ts` (`/api/conferencias/summary` e e-mail)
+  - (`/api/conferences`, `/api/conferencias/resumo` e `/detalhe` removidos em 12/2026 — sem consumidor)
 
 ---
 

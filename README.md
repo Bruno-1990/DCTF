@@ -374,8 +374,7 @@ Serviços:
 | `sped` | `/api/sped` | Validação SPED V1 |
 | `sped-v2` | `/api/sped-v2` | Validação SPED V2 (RAG) |
 | `sped_correcoes` | `/api/sped/correcoes` | Aplicar correções SPED |
-| `conferencias` | `/api/conferencias` | Conferências manuais |
-| `conferences` | `/api/conferences` | Conferências automatizadas |
+| `conferencias` | `/api/conferencias` | Conferências DCTF (summary e e-mail) |
 | `situacao-fiscal` | `/api/situacao-fiscal` | Consulta situação fiscal |
 | `receita` | `/api/receita` | Consulta Receita Federal |
 | `relatorios` | `/api/relatorios` | Geração de relatórios |
