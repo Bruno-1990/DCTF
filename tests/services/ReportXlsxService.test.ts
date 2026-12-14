@@ -118,4 +118,69 @@ describe('ReportXlsxService', () => {
       expect(column.width).toBeGreaterThanOrEqual(12);
     });
   });
+
+  it('relatório DCTF: cor da linha por status e aba Legenda com as 4 cores', async () => {
+    const STATUS = ['OK', 'REVISAR', 'A_CONFERIR', 'A_VENCER'] as const;
+    const COR: Record<string, string> = {
+      OK: 'FFC6EFCE',
+      REVISAR: 'FFFFF2CC',
+      A_CONFERIR: 'FFDDEBF7',
+      A_VENCER: 'FFEDEDED',
+    };
+    buildMock.mockImplementationOnce(async () => ({
+      type: 'dctf',
+      generatedAt: new Date().toISOString(),
+      filters: {},
+      data: {
+        items: STATUS.map((statusDctf, i) => ({
+          cnpj: `00.000.00${i}/0001-00`,
+          razaoSocial: `Empresa ${statusDctf}`,
+          statusDctf,
+          descricao: `descrição ${statusDctf}`,
+          competencia: '11/2026',
+          periodoApuracao: '11/2026',
+          movimentacaoFiscal: false,
+          movimentacaoTrabalhista: false,
+          movimentacaoContabil: false,
+          totalMovimentacoes: 0,
+        })),
+        totals: { clientes: STATUS.length },
+      },
+    }));
+
+    const buffer = await ReportXlsxService.generate('dctf', {});
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(buffer as any);
+
+    const relatorio = workbook.getWorksheet('Relatório')!;
+    const colStatus = (relatorio.getRow(1).values as unknown[]).indexOf('Status DCTF');
+    expect(colStatus).toBeGreaterThan(0);
+    for (let r = 2; r <= 1 + STATUS.length; r++) {
+      const row = relatorio.getRow(r);
+      const status = String(row.getCell(colStatus).value);
+      row.eachCell((cell) => {
+        expect(cell.fill?.type).toBe('pattern');
+        expect((cell.fill as ExcelJS.FillPattern).fgColor?.argb).toBe(COR[status]);
+      });
+    }
+
+    const legenda = workbook.getWorksheet('Legenda')!;
+    expect(legenda).toBeDefined();
+    expect(legenda.getRow(1).getCell(1).value).toBe('Status DCTF');
+    expect(legenda.rowCount).toBe(1 + STATUS.length);
+    for (let r = 2; r <= legenda.rowCount; r++) {
+      const row = legenda.getRow(r);
+      const status = String(row.getCell(1).value);
+      expect(Object.keys(COR)).toContain(status);
+      expect((row.getCell(1).fill as ExcelJS.FillPattern).fgColor?.argb).toBe(COR[status]);
+      expect(String(row.getCell(2).value).length).toBeGreaterThan(10);
+    }
+  });
+
+  it('outros relatórios não ganham aba Legenda', async () => {
+    const buffer = await ReportXlsxService.generate('clientes', {});
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(buffer as any);
+    expect(workbook.getWorksheet('Legenda')).toBeUndefined();
+  });
 });

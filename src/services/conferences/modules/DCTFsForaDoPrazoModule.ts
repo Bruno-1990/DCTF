@@ -1,22 +1,44 @@
 /**
  * MÓDULO: DCTFs Enviadas Fora do Prazo
- * 
- * Objetivo: Identificar DCTFs que foram enviadas após o prazo legal de vencimento.
- * 
- * Regra: DCTF da competência X deve ser enviada até o último dia útil do mês X+1.
- * Se a data de transmissão for posterior ao vencimento, está fora do prazo.
- * 
- * IMPORTANTE: Considera apenas DCTFs do tipo "Original". 
- * DCTFs do tipo "Retificadora" são desconsideradas.
- * 
- * Fonte de dados: MySQL (tabela dctf_declaracoes)
- * Baseado em: IN RFB 1.787/2018
+ *
+ * DCTF da competência X vence no último dia útil do mês X+1 (sábados, domingos
+ * e feriados nacionais excluídos — ver utils/dateUtils). Fora do prazo é a
+ * transmissão cuja DATA, no fuso de São Paulo, é posterior ao dia do
+ * vencimento: transmitir no próprio dia, a qualquer hora, é no prazo. (A
+ * versão anterior comparava o instante contra 12:00 UTC e marcava como
+ * atrasada toda transmissão feita depois das 09:00 do último dia.)
+ *
+ * - Só as últimas 12 competências (vigente inclusive).
+ * - Só declarações TRANSMITIDAS (isTransmitida) da categoria "Geral" (DCTFWeb
+ *   mensal); 13º, aferição de obra etc. não geram atraso mensal.
+ * - Retificadoras são ignoradas: o prazo é da declaração original.
+ * - Um item por CNPJ + período: se houver mais de uma Original para o mesmo
+ *   período, vale a PRIMEIRA transmissão (desempate: menor id).
+ * - Mesmo filtro de cliente dos outros cards (ativo, matriz, não BAIXADA).
+ *   CNPJ fora do cadastro não entra na lista: vai para o grupo `foraDoCadastro`
+ *   do summary (ver avaliarDCTFsForaDoPrazo + ForaDoCadastroModule).
+ *
+ * Base legal da multa: Lei 10.426/2002, art. 7º (ver legislacao-dctf.ts).
  */
 
 import { randomUUID } from 'crypto';
-import { executeQuery } from '../../../config/mysql';
-import { calcularVencimento, parsePeriodo } from '../utils/dateUtils';
-import { normalizarCNPJ, formatarCNPJ } from '../utils/cnpjUtils';
+import {
+  BaseConferencia,
+  DeclaracaoConferencia,
+  DEPENDENCIAS_MODULOS,
+  carregarBaseExigindo,
+  classificarCnpj,
+  dentroDasUltimasCompetencias,
+} from '../dados/baseConferencia';
+import { isRetificadora, isTransmitida } from '../regras/declaracoes';
+import {
+  calcularDiasAtraso,
+  calcularVencimento,
+  calcularVencimentoCivil,
+  dataCivilSaoPaulo,
+  formatarDataBR,
+} from '../utils/dateUtils';
+import { formatarCNPJ } from '../utils/cnpjUtils';
 
 export interface DCTFForaDoPrazo {
   id: string;
@@ -30,107 +52,64 @@ export interface DCTFForaDoPrazo {
   tipo: string | null;
   severidade: 'high' | 'medium' | 'low';
   mensagem: string;
+  /** CNPJ fora do cadastro de clientes. Nas listas do summary é sempre false (esses vão para `foraDoCadastro`). */
+  foraDoCadastro: boolean;
+}
+
+/** Todas as ocorrências, inclusive de CNPJ fora do cadastro (marcadas). */
+export function avaliarDCTFsForaDoPrazo(base: BaseConferencia): DCTFForaDoPrazo[] {
+  // Primeira Original transmitida por CNPJ + período.
+  const primeira = new Map<string, DeclaracaoConferencia>();
+  for (const d of base.declaracoes) {
+    if (!d.mensalGeral || d.ano === null || d.mes === null) continue;
+    if (!isTransmitida(d) || isRetificadora(d.tipo)) continue;
+    if (!dentroDasUltimasCompetencias(base, d.ano, d.mes)) continue;
+    const chave = `${d.cnpj}|${d.ano}-${d.mes}`;
+    const atual = primeira.get(chave);
+    const t = d.data_transmissao!.getTime();
+    const ta = atual?.data_transmissao?.getTime();
+    if (!atual || t < ta! || (t === ta && d.id < atual.id)) primeira.set(chave, d);
+  }
+
+  const itens: DCTFForaDoPrazo[] = [];
+  for (const d of primeira.values()) {
+    const { situacao, cliente } = classificarCnpj(base, d.cnpj);
+    if (situacao === 'excluido') continue;
+
+    const diasAtraso = calcularDiasAtraso(d.data_transmissao!, d.ano!, d.mes!);
+    if (diasAtraso <= 0) continue;
+
+    const severidade: 'high' | 'medium' | 'low' = diasAtraso > 30 ? 'high' : diasAtraso > 10 ? 'medium' : 'low';
+    const venc = calcularVencimentoCivil(d.ano!, d.mes!);
+    itens.push({
+      id: randomUUID(),
+      cnpj: formatarCNPJ(d.cnpj),
+      razao_social: cliente?.razao_social ?? null,
+      periodo_apuracao: d.periodo_apuracao,
+      data_transmissao: d.data_transmissao!.toISOString(),
+      data_vencimento: calcularVencimento(d.ano!, d.mes!).toISOString(),
+      dias_atraso: diasAtraso,
+      situacao: d.situacao,
+      tipo: d.tipo,
+      severidade,
+      mensagem: `DCTF enviada com ${diasAtraso} dia${diasAtraso !== 1 ? 's' : ''} de atraso. Prazo: ${formatarDataBR(venc)}, Enviada: ${formatarDataBR(dataCivilSaoPaulo(d.data_transmissao!))}`,
+      foraDoCadastro: situacao === 'foraDoCadastro',
+    });
+  }
+
+  return itens.sort(
+    (a, b) => b.dias_atraso - a.dias_atraso || a.cnpj.localeCompare(b.cnpj) || a.periodo_apuracao.localeCompare(b.periodo_apuracao),
+  );
+}
+
+/** Lista do card: só clientes do cadastro (elegíveis). */
+export function calcularDCTFsForaDoPrazo(base: BaseConferencia): DCTFForaDoPrazo[] {
+  return avaliarDCTFsForaDoPrazo(base).filter((i) => !i.foraDoCadastro);
 }
 
 /**
  * Lista DCTFs enviadas fora do prazo
  */
-export async function listarDCTFsForaDoPrazo(): Promise<DCTFForaDoPrazo[]> {
-  try {
-    console.log('[Conferência - DCTFs Fora do Prazo] 🔍 Iniciando análise...');
-    
-    // Buscar todas as DCTFs com data de transmissão
-    // IMPORTANTE: Considerar apenas DCTFs do tipo "Original" (excluir "Retificadora")
-    const dctfs = await executeQuery<{
-      id: string;
-      cnpj: string;
-      periodo_apuracao: string | null;
-      data_transmissao: string | null;
-      situacao: string | null;
-      tipo: string | null;
-      razao_social: string | null;
-    }>(
-      `
-      SELECT 
-        d.id,
-        d.cnpj,
-        d.periodo_apuracao,
-        d.data_transmissao,
-        d.situacao,
-        d.tipo,
-        c.razao_social
-      FROM dctf_declaracoes d
-      LEFT JOIN clientes c ON REPLACE(REPLACE(REPLACE(COALESCE(c.cnpj_limpo, ''), '.', ''), '/', ''), '-', '') = REPLACE(REPLACE(REPLACE(COALESCE(d.cnpj, ''), '.', ''), '/', ''), '-', '')
-      WHERE d.data_transmissao IS NOT NULL
-        AND d.periodo_apuracao IS NOT NULL
-        AND TRIM(d.periodo_apuracao) != ''
-        AND (d.tipo IS NULL OR UPPER(d.tipo) NOT LIKE '%RETIFICADORA%')
-        -- Cliente fora da carteira sai da conferência. A forma "IS NULL OR
-        -- ativo" preserva a declaração que não casou com nenhum cliente:
-        -- um "c.ativo = 1" seco faria este LEFT JOIN virar INNER.
-        AND (c.id IS NULL OR c.ativo = 1)
-      ORDER BY d.data_transmissao DESC
-      `
-    );
-    
-    console.log(`[Conferência - DCTFs Fora do Prazo] 📊 Total de DCTFs encontradas: ${dctfs.length}`);
-    
-    const hoje = new Date();
-    const dctfsForaDoPrazo: DCTFForaDoPrazo[] = [];
-    
-    for (const dctf of dctfs) {
-      if (!dctf.periodo_apuracao || !dctf.data_transmissao) continue;
-      
-      // Desconsiderar DCTFs retificadoras (filtro adicional de segurança)
-      if (dctf.tipo && dctf.tipo.toUpperCase().includes('RETIFICADORA')) {
-        continue;
-      }
-      
-      // Parse do período
-      const periodoParsed = parsePeriodo(dctf.periodo_apuracao);
-      if (!periodoParsed) continue;
-      
-      // Calcular vencimento (último dia útil do mês seguinte)
-      const vencimento = calcularVencimento(periodoParsed.ano, periodoParsed.mes);
-      const dataTransmissao = new Date(dctf.data_transmissao);
-      
-      // Verificar se foi enviada após o vencimento
-      if (dataTransmissao > vencimento) {
-        const diasAtraso = Math.floor((dataTransmissao.getTime() - vencimento.getTime()) / (1000 * 60 * 60 * 24));
-        
-        // Determinar severidade
-        let severidade: 'high' | 'medium' | 'low' = 'low';
-        if (diasAtraso > 30) {
-          severidade = 'high';
-        } else if (diasAtraso > 10) {
-          severidade = 'medium';
-        }
-        
-        const cnpjNormalizado = normalizarCNPJ(dctf.cnpj);
-        if (!cnpjNormalizado) continue;
-        
-        dctfsForaDoPrazo.push({
-          id: randomUUID(),
-          cnpj: formatarCNPJ(cnpjNormalizado),
-          razao_social: dctf.razao_social,
-          periodo_apuracao: dctf.periodo_apuracao,
-          data_transmissao: dataTransmissao.toISOString(),
-          data_vencimento: vencimento.toISOString(),
-          dias_atraso: diasAtraso,
-          situacao: dctf.situacao,
-          tipo: dctf.tipo,
-          severidade,
-          mensagem: `DCTF enviada com ${diasAtraso} dia${diasAtraso !== 1 ? 's' : ''} de atraso. Prazo: ${vencimento.toLocaleDateString('pt-BR')}, Enviada: ${dataTransmissao.toLocaleDateString('pt-BR')}`,
-        });
-      }
-    }
-    
-    console.log(`[Conferência - DCTFs Fora do Prazo] ⚠️ DCTFs fora do prazo encontradas: ${dctfsForaDoPrazo.length}`);
-    
-    return dctfsForaDoPrazo.sort((a, b) => b.dias_atraso - a.dias_atraso);
-  } catch (error: any) {
-    console.error('[Conferência - DCTFs Fora do Prazo] ❌ Erro:', error);
-    throw error;
-  }
+export async function listarDCTFsForaDoPrazo(base?: BaseConferencia): Promise<DCTFForaDoPrazo[]> {
+  return calcularDCTFsForaDoPrazo(base ?? (await carregarBaseExigindo(DEPENDENCIAS_MODULOS.dctfsForaDoPrazo)));
 }
-

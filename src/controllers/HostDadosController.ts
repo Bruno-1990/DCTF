@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { HostDadosObrigacaoService } from '../services/HostDadosObrigacaoService';
+import { FonteIndisponivelError } from '../services/conferences/dados/baseConferencia';
 import { FirebirdSyncService, sincronizacaoEmAndamento, ultimaSincronizacao } from '../services/FirebirdSyncService';
 
 export class HostDadosController {
@@ -9,51 +10,6 @@ export class HostDadosController {
   constructor() {
     this.service = new HostDadosObrigacaoService();
     this.syncService = new FirebirdSyncService();
-  }
-
-  /**
-   * GET /api/host-dados/obrigacoes?ano=YYYY&mes=MM
-   */
-  public async verificarObrigacoes(req: Request, res: Response) {
-    try {
-      const ano = Number.parseInt((req.query.ano as string) || '', 10);
-      const mes = Number.parseInt((req.query.mes as string) || '', 10);
-
-      if (!ano || !mes || mes < 1 || mes > 12) {
-        return res.status(400).json({
-          success: false,
-          error:
-            'Parâmetros inválidos. Informe ano=YYYY e mes=MM (1-12) na query string.',
-        });
-      }
-
-      console.log(`[HostDadosController] Verificando obrigações para ${mes}/${ano}`);
-      
-      const data = await this.service.verificarObrigacoesPorCompetencia(
-        ano,
-        mes,
-      );
-
-      console.log(`[HostDadosController] Obrigações encontradas: ${data.length}`);
-
-      return res.json({
-        success: true,
-        data,
-        meta: {
-          ano,
-          mes,
-          competencia: `${String(mes).padStart(2, '0')}/${ano}`,
-          totalEmpresas: data.length,
-        },
-      });
-    } catch (error: any) {
-      console.error('[HostDadosController] Erro em verificarObrigacoes:', error);
-      console.error('[HostDadosController] Stack:', error.stack);
-      return res.status(500).json({
-        success: false,
-        error: error.message || 'Erro interno ao verificar obrigações de DCTF via Banco SCI.',
-      });
-    }
   }
 
   /**
@@ -277,8 +233,10 @@ export class HostDadosController {
 
   /**
    * GET /api/host-dados/clientes-sem-dctf-com-movimento?ano=YYYY&mes=MM
-   * Retorna clientes que NÃO têm DCTF na competência informada,
-   * mas TÊM movimento no Banco SCI no mês anterior.
+   * Retorna clientes que NÃO têm DCTF transmitida na competência informada,
+   * mas TÊM movimento no Banco SCI NO MESMO MÊS da competência (casado pela
+   * raiz do CNPJ) ou débito declarado nas 3 competências anteriores;
+   * dispensados fora. 503 se alguma fonte de dados falhar na carga.
    * Se não informar ano/mes, usa a competência vigente (mês anterior ao atual).
    */
   public async listarClientesSemDCTFComMovimento(req: Request, res: Response) {
@@ -286,12 +244,16 @@ export class HostDadosController {
       const ano = req.query.ano ? Number.parseInt(req.query.ano as string, 10) : undefined;
       const mes = req.query.mes ? Number.parseInt(req.query.mes as string, 10) : undefined;
 
-      // Validar se informado
-      if (ano !== undefined && mes !== undefined) {
-        if (mes < 1 || mes > 12) {
+      // Validar se informado (os dois juntos; mês 1-12; ano 2000-2100)
+      if (ano !== undefined || mes !== undefined) {
+        if (
+          ano === undefined || mes === undefined ||
+          !Number.isInteger(mes) || mes < 1 || mes > 12 ||
+          !Number.isInteger(ano) || ano < 2000 || ano > 2100
+        ) {
           return res.status(400).json({
             success: false,
-            error: 'Mês inválido. Deve estar entre 1 e 12.',
+            error: 'Competência inválida. Informe ano (2000-2100) e mes (1-12) juntos.',
           });
         }
       }
@@ -313,7 +275,10 @@ export class HostDadosController {
       });
     } catch (error: any) {
       console.error('[HostDadosController] Erro em listarClientesSemDCTFComMovimento:', error);
-      console.error('[HostDadosController] Stack:', error.stack);
+      if (error instanceof FonteIndisponivelError) {
+        // Falha de carga: erro explícito, nunca lista vazia.
+        return res.status(503).json({ success: false, error: error.message, fontesIndisponiveis: error.fontes });
+      }
       return res.status(500).json({
         success: false,
         error: error.message || 'Erro interno ao listar clientes sem DCTF com movimento.',

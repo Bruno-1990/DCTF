@@ -1,19 +1,27 @@
 import { randomUUID } from 'crypto';
 import { DashboardConferenceIssue, DashboardConferenceSummary, DashboardDCTFRecord } from '../types';
 import { fetchAdminDashboardRecords } from './AdminDashboardService';
+import { calcularVencimento } from './conferences/utils/dateUtils';
 
 const DAYS_BEFORE_DEADLINE_MEDIUM = 5;
 
+/** Aceita 'MM/YYYY' e 'YYYY-MM' (formato em que dctf_declaracoes grava o período). */
 function parsePeriod(period: string): { year: number; month: number } | null {
-  const trimmed = period.trim();
-  const match = /^([0-9]{2})\/([0-9]{4})$/.exec(trimmed);
-  if (!match) {
-    return null;
+  const trimmed = (period ?? '').trim();
+  let month: number;
+  let year: number;
+  let match = /^([0-9]{2})\/([0-9]{4})$/.exec(trimmed);
+  if (match) {
+    month = Number.parseInt(match[1], 10);
+    year = Number.parseInt(match[2], 10);
+  } else {
+    match = /^([0-9]{4})-([0-9]{2})$/.exec(trimmed);
+    if (!match) return null;
+    year = Number.parseInt(match[1], 10);
+    month = Number.parseInt(match[2], 10);
   }
-  return {
-    month: Number.parseInt(match[1], 10),
-    year: Number.parseInt(match[2], 10),
-  };
+  if (month < 1 || month > 12) return null;
+  return { month, year };
 }
 
 /**
@@ -23,24 +31,8 @@ function parsePeriod(period: string): { year: number; month: number } | null {
  * Exemplo: Fato gerador de janeiro/2025 -> Vencimento: último dia útil de fevereiro/2025
  */
 function computeDueDate(year: number, month: number): Date {
-  // Mês seguinte ao fato gerador
-  const nextMonth = month === 12 ? 1 : month + 1;
-  const nextYear = month === 12 ? year + 1 : year;
-  
-  // Último dia do mês seguinte
-  const lastDayOfMonth = new Date(nextYear, nextMonth, 0).getDate();
-  let dueDate = new Date(Date.UTC(nextYear, nextMonth - 1, lastDayOfMonth, 12, 0, 0, 0));
-  
-  // Ajustar para o último dia útil (não pode ser sábado ou domingo)
-  let dayOfWeek = dueDate.getUTCDay(); // 0 = domingo, 6 = sábado
-  
-  // Retroceder até encontrar um dia útil (segunda a sexta)
-  while (dayOfWeek === 0 || dayOfWeek === 6) {
-    dueDate.setUTCDate(dueDate.getUTCDate() - 1);
-    dayOfWeek = dueDate.getUTCDay();
-  }
-  
-  return dueDate;
+  // Utilitário único (fins de semana + feriados nacionais): conferences/utils/dateUtils.
+  return calcularVencimento(year, month);
 }
 
 function parseDate(date?: string): Date | undefined {
@@ -651,7 +643,7 @@ function buildTransmissionObligationIssues(
       }
       
       // Regra 1: APENAS "Original sem movimento" dispensa meses seguintes
-      // Conforme IN RFB 2.237/2024, Art. 3º, § 3º: apenas a declaração ORIGINAL sem movimento
+      // Conforme IN RFB 2.237/2024, art. 6º, § 2º, II: apenas a declaração ORIGINAL sem movimento
       // dispensa as competências seguintes até que haja movimento novamente.
       // Retificadoras, substitutas e outros tipos NÃO têm essa dispensa.
       if (isOriginalRecord && isSemMovimentoRecord) {
@@ -695,7 +687,7 @@ function buildTransmissionObligationIssues(
                 isConsecutiveSemMovimento: true,
                 previousPeriod: previousRecord.period,
               },
-              actionPlan: `📌 Informação importante:\n\n✓ Você JÁ enviou esta declaração "sem movimento"\n✓ Como o mês anterior (${previousRecord.period}) também foi sem movimento, os próximos meses NÃO precisam ser enviados\n✓ Só precisa enviar novamente quando a empresa voltar a ter movimento\n\n📖 Base legal: IN RFB 2.237/2024, Art. 3º`,
+              actionPlan: `📌 Informação importante:\n\n✓ Você JÁ enviou esta declaração "sem movimento"\n✓ Como o mês anterior (${previousRecord.period}) também foi sem movimento, os próximos meses NÃO precisam ser enviados\n✓ Só precisa enviar novamente quando a empresa voltar a ter movimento\n\n📖 Base legal: IN RFB 2.237/2024, art. 6º, § 2º, II`,
             });
             console.log('[Conference] ✅ Criado alerta consecutivo sem movimento para:', cnpj, record.period);
           }
@@ -733,8 +725,8 @@ function buildTransmissionObligationIssues(
               isFirstSemMovimento,
             },
             actionPlan: isFirstSemMovimento
-              ? `📌 Informação importante:\n\n✓ Você JÁ enviou esta declaração "sem movimento" pela primeira vez\n✓ Os próximos meses NÃO precisam ser enviados enquanto não tiver movimento\n✓ ⚠️ ATENÇÃO: Quando a empresa voltar a ter movimento, a declaração volta a ser OBRIGATÓRIA!\n\n💡 Dica: Fique atento ao mês que voltar a ter movimento para não esquecer de enviar.\n\n📖 Base legal: IN RFB 2.237/2024, Art. 3º`
-              : `📌 Informação importante:\n\n✓ Você JÁ enviou esta declaração "sem movimento"\n✓ Os próximos meses NÃO precisam ser enviados enquanto não tiver movimento\n✓ ⚠️ ATENÇÃO: Quando a empresa voltar a ter movimento, a declaração volta a ser OBRIGATÓRIA!\n\n📖 Base legal: IN RFB 2.237/2024, Art. 3º`,
+              ? `📌 Informação importante:\n\n✓ Você JÁ enviou esta declaração "sem movimento" pela primeira vez\n✓ Os próximos meses NÃO precisam ser enviados enquanto não tiver movimento\n✓ ⚠️ ATENÇÃO: Quando a empresa voltar a ter movimento, a declaração volta a ser OBRIGATÓRIA!\n\n💡 Dica: Fique atento ao mês que voltar a ter movimento para não esquecer de enviar.\n\n📖 Base legal: IN RFB 2.237/2024, art. 6º, § 2º, II`
+              : `📌 Informação importante:\n\n✓ Você JÁ enviou esta declaração "sem movimento"\n✓ Os próximos meses NÃO precisam ser enviados enquanto não tiver movimento\n✓ ⚠️ ATENÇÃO: Quando a empresa voltar a ter movimento, a declaração volta a ser OBRIGATÓRIA!\n\n📖 Base legal: IN RFB 2.237/2024, art. 6º, § 2º, II`,
           });
           console.log('[Conference] ✅ Criado alerta primeiro sem movimento para:', cnpj, record.period);
           continue;
@@ -773,8 +765,8 @@ function buildTransmissionObligationIssues(
               daysUntilDue,
             },
             actionPlan: daysUntilDue < 0
-              ? 'Transmitir a DCTF "Original sem movimento" imediatamente. Conforme IN RFB 2.237/2024, Art. 3º, mesmo sem movimento é obrigatória a transmissão na primeira ocorrência. Após transmitir, os meses seguintes não terão obrigação até retomar movimento.'
-              : 'Transmitir a DCTF "Original sem movimento" antes do vencimento. Conforme IN RFB 2.237/2024, Art. 3º, mesmo sem movimento é obrigatória a transmissão na primeira ocorrência. Após transmitir, os meses seguintes não terão obrigação até retomar movimento.',
+              ? 'Transmitir a DCTF "Original sem movimento" imediatamente. Conforme IN RFB 2.237/2024, art. 6º, § 2º, II, mesmo sem movimento é obrigatória a transmissão na primeira ocorrência. Após transmitir, os meses seguintes não terão obrigação até retomar movimento.'
+              : 'Transmitir a DCTF "Original sem movimento" antes do vencimento. Conforme IN RFB 2.237/2024, art. 6º, § 2º, II, mesmo sem movimento é obrigatória a transmissão na primeira ocorrência. Após transmitir, os meses seguintes não terão obrigação até retomar movimento.',
           });
         }
       }

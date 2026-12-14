@@ -417,7 +417,13 @@ export interface DCTFConferenciaReportItem {
   cnpj: string;
   razaoSocial?: string;
   codSci?: string;
-  statusDctf: 'OK' | 'REVISAR';
+  /**
+   * Mesma classificação dos totais do painel (regras/totais.ts):
+   * REVISAR = pendência firme; A_CONFERIR = conferir antes de cobrar
+   * (requerAnalise/coleta até o vencimento); A_VENCER = sem DCTF na vigente
+   * ainda no prazo; OK = sem pendência (inclui dispensados).
+   */
+  statusDctf: 'OK' | 'REVISAR' | 'A_CONFERIR' | 'A_VENCER';
   descricao: string;
   /** Competência de referência (ex.: 02/2025). */
   competencia?: string;

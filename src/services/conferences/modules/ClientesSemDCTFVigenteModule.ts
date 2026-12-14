@@ -1,27 +1,46 @@
 /**
  * MÓDULO 1: Clientes sem DCTF na Competência Vigente
- * 
- * Objetivo: Listar todos os clientes cadastrados que NÃO têm DCTF enviada
- * para a competência vigente (mês anterior à data atual).
- * 
- * IMPORTANTE: Ao verificar se o cliente TEM DCTF, consideramos tanto declarações
- * do tipo "Original" quanto "Retificadora". Se há lançamento de retificadora
- * na competência, o cliente NÃO deve aparecer na lista de "sem DCTF".
- * 
- * Fonte de dados: MySQL (tabelas clientes e dctf_declaracoes)
+ *
+ * Lista os clientes obrigados que NÃO têm DCTF TRANSMITIDA para a competência
+ * vigente (mês anterior ao atual):
+ *  - ativos, matriz, situação cadastral diferente de BAIXADA;
+ *  - "tem DCTF" = declaração efetivamente transmitida, de qualquer tipo
+ *    (Original, Retificadora, sem movimento, zerada). 'Em andamento' NÃO conta;
+ *  - dispensados pela regra do "sem movimento" (IN RFB 2.237/2024) ficam fora —
+ *    ver regras/dispensa.ts.
+ * Cada item diz se a competência está 'a_vencer' (com diasParaVencer) ou
+ * 'vencida', e traz os MESMOS marcadores do card de competências anteriores
+ * (semMovimentoNoSCI, semDeclaracaoNaJanela, debitoRecenteNaDCTF,
+ * movimentoRecorrenteSemDCTF, evidencias/motivo, requerAnalise/motivoAnalise)
+ * — ver avaliarMarcadores em dados/baseConferencia. `coletaAteOVencimento`
+ * só é calculado com a competência já vencida (antes disso é sempre false).
+ *
+ * Fonte de dados: MySQL (clientes, dctf_declaracoes, host_dados) via baseConferencia.
  */
 
 import { randomUUID } from 'crypto';
-import { executeQuery } from '../../../config/mysql';
-import { Cliente } from '../../../models/Cliente';
-import type { Cliente as ICliente } from '../../../types';
-import { diferencaEmDias } from '../utils/dateUtils';
+import {
+  BaseConferencia,
+  DEPENDENCIAS_MODULOS,
+  avaliarMarcadores,
+  carregarBaseExigindo,
+  clientesSemDeclaracaoNaCompetencia,
+  coletaAteOVencimento,
+} from '../dados/baseConferencia';
+import type { TiposMovimento } from '../regras/movimento';
+import {
+  calcularDiasAteVencimento,
+  calcularVencimento,
+  formatarPeriodo,
+} from '../utils/dateUtils';
+
+export type StatusVencimento = 'a_vencer' | 'vencida';
 
 export interface ClienteSemDCTFVigente {
   id: string;
   cnpj: string;
   razao_social: string;
-  /** Regime tributário do cliente (apenas informativo; obrigatoriedade por regime pode ser evolução futura). */
+  /** Regime tributário do cliente (informativo). */
   regime_tributario?: string | null;
   competencia_vigente: string;
   vencimento: string;
@@ -29,162 +48,79 @@ export interface ClienteSemDCTFVigente {
   diasAteVencimento: number;
   severidade: 'high' | 'medium' | 'low';
   mensagem: string;
+  /** 'a_vencer' enquanto o prazo não passou; 'vencida' depois. */
+  status: StatusVencimento;
+  /** Dias que faltam (0 = vence hoje); null quando vencida. */
+  diasParaVencer: number | null;
+  /** Tipos de movimento do SCI no mês (null = sem movimento registrado). */
+  movimentos: TiposMovimento | null;
+  /** Sem movimento no SCI no mês: pode ser dispensa por "sem movimento" anterior à janela. */
+  semMovimentoNoSCI: boolean;
+  /** Nenhuma declaração deste CNPJ na janela da coleta do e-CAC. */
+  semDeclaracaoNaJanela: boolean;
+  /** A coleta do e-CAC terminou até o vencimento: transmissões posteriores podem faltar. Só com status 'vencida'. */
+  coletaAteOVencimento: boolean;
+  /** Declarou débito na DCTFWeb em alguma das 3 competências anteriores. */
+  debitoRecenteNaDCTF: boolean;
+  competenciaDebitoRecente: string | null;
+  /** Folha recorrente na janela e nenhuma DCTF coletada: omissão firme. */
+  movimentoRecorrenteSemDCTF: boolean;
+  /** Evidências de obrigação em texto ("folha no SCI", "débito declarado nas últimas competências"...). */
+  evidencias: string[];
+  /** Por que o item está aqui, em texto. */
+  motivo: string;
+  /** Conferir antes de cobrar: sem movimento no SCI, só CTB, Simples sem folha ou sem declaração na janela. */
+  requerAnalise: boolean;
+  motivoAnalise: string | null;
+}
+
+export function calcularClientesSemDCTFVigente(base: BaseConferencia): ClienteSemDCTFVigente[] {
+  const { ano, mes } = base.vigente;
+  const competencia = formatarPeriodo(mes, ano);
+  const vencimento = calcularVencimento(ano, mes);
+  const diasAteVencimento = calcularDiasAteVencimento(ano, mes, base.hoje);
+  const status: StatusVencimento = diasAteVencimento < 0 ? 'vencida' : 'a_vencer';
+  const severidade: 'high' | 'medium' = diasAteVencimento <= 5 ? 'high' : 'medium';
+  // Só faz sentido depois do vencimento: antes dele nada pode estar "faltando na coleta".
+  const coleta = status === 'vencida' ? coletaAteOVencimento(base, base.vigente) : false;
+
+  return clientesSemDeclaracaoNaCompetencia(base, base.vigente).map(({ cliente, movimento }) => {
+    const mk = avaliarMarcadores(base, cliente, movimento, base.vigente);
+    return {
+    id: randomUUID(),
+    cnpj: cliente.cnpj,
+    razao_social: cliente.razao_social,
+    regime_tributario: cliente.regime_tributario,
+    competencia_vigente: competencia,
+    vencimento: vencimento.toISOString(),
+    diasAteVencimento,
+    severidade,
+    mensagem:
+      status === 'vencida'
+        ? `Cliente sem DCTF transmitida na competência ${competencia} — prazo vencido.`
+        : `Cliente sem DCTF transmitida na competência ${competencia}. Prazo em ${diasAteVencimento} dia(s).`,
+    status,
+    diasParaVencer: status === 'a_vencer' ? diasAteVencimento : null,
+    movimentos: mk.movimentos,
+    semMovimentoNoSCI: mk.semMovimentoNoSCI,
+    semDeclaracaoNaJanela: mk.semDeclaracaoNaJanela,
+    coletaAteOVencimento: coleta,
+    debitoRecenteNaDCTF: mk.debitoRecenteNaDCTF,
+    competenciaDebitoRecente: mk.competenciaDebitoRecente,
+    movimentoRecorrenteSemDCTF: mk.movimentoRecorrenteSemDCTF,
+    evidencias: mk.evidencias,
+    motivo: mk.motivo,
+    requerAnalise: mk.requerAnalise,
+    motivoAnalise: mk.motivoAnalise,
+    };
+  });
 }
 
 /**
- * Calcula a competência vigente (sempre mês anterior à data atual)
+ * Lista clientes sem DCTF na competência vigente.
+ * @param base base já carregada (o summary carrega uma vez para todos os módulos).
+ *   Sem base, carrega e LANÇA erro se faltar fonte (nunca devolve [] por falha de carga).
  */
-function calcularCompetenciaVigente(today: Date = new Date()): {
-  mes: number;
-  ano: number;
-  competencia: string; // Formato MM/YYYY
-  periodoSql: string; // Formato YYYY-MM
-} {
-  const currentMonth = today.getMonth() + 1; // getMonth() retorna 0-11
-  const currentYear = today.getFullYear();
-  
-  const competenciaMes = currentMonth === 1 ? 12 : currentMonth - 1;
-  const competenciaAno = currentMonth === 1 ? currentYear - 1 : currentYear;
-  
-  const competencia = `${String(competenciaMes).padStart(2, '0')}/${competenciaAno}`;
-  const periodoSql = `${competenciaAno}-${String(competenciaMes).padStart(2, '0')}`;
-  
-  return {
-    mes: competenciaMes,
-    ano: competenciaAno,
-    competencia,
-    periodoSql,
-  };
+export async function listarClientesSemDCTFVigente(base?: BaseConferencia): Promise<ClienteSemDCTFVigente[]> {
+  return calcularClientesSemDCTFVigente(base ?? (await carregarBaseExigindo(DEPENDENCIAS_MODULOS.clientesSemDCTFVigente)));
 }
-
-/**
- * Calcula o vencimento legal (último dia útil do mês seguinte)
- */
-function calcularVencimento(ano: number, mes: number): Date {
-  const nextMonth = mes === 12 ? 1 : mes + 1;
-  const nextYear = mes === 12 ? ano + 1 : ano;
-  
-  const lastDayOfMonth = new Date(nextYear, nextMonth, 0).getDate();
-  let dueDate = new Date(Date.UTC(nextYear, nextMonth - 1, lastDayOfMonth, 12, 0, 0, 0));
-  
-  let dayOfWeek = dueDate.getUTCDay();
-  while (dayOfWeek === 0 || dayOfWeek === 6) {
-    dueDate.setUTCDate(dueDate.getUTCDate() - 1);
-    dayOfWeek = dueDate.getUTCDay();
-  }
-  
-  return dueDate;
-}
-
-/**
- * Normaliza CNPJ removendo caracteres não numéricos
- */
-function normalizarCNPJ(cnpj: string | null | undefined): string | null {
-  if (!cnpj) return null;
-  const limpo = cnpj.replace(/\D/g, '');
-  return limpo.length >= 11 ? limpo : null;
-}
-
-/**
- * Lista clientes sem DCTF na competência vigente
- */
-export async function listarClientesSemDCTFVigente(): Promise<ClienteSemDCTFVigente[]> {
-  try {
-    const today = new Date();
-    const { mes, ano, competencia, periodoSql } = calcularCompetenciaVigente(today);
-    
-    console.log(`[Conferência Módulo 1] 🔍 Competência vigente: ${competencia}`);
-    
-    // 1. Buscar todos os clientes
-    const clienteModel = new Cliente();
-    const resultClientes = await clienteModel.findAll();
-    
-    if (!resultClientes.success || !resultClientes.data) {
-      console.log('[Conferência Módulo 1] ⚠️ Nenhum cliente encontrado');
-      return [];
-    }
-    
-    const todosClientes: ICliente[] = resultClientes.data;
-    console.log(`[Conferência Módulo 1] 📊 Total de clientes: ${todosClientes.length}`);
-    
-    // 2. Buscar CNPJs que TÊM DCTF na competência vigente
-    // Considerar Original E Retificadora: quem tem qualquer um dos dois não aparece em "sem DCTF"
-    const dctfsComCNPJ = await executeQuery<{ cnpj_normalizado: string }>(
-      `
-      SELECT DISTINCT 
-        REPLACE(REPLACE(REPLACE(REPLACE(
-          TRIM(COALESCE(c.cnpj_limpo, d.cnpj, '')),
-          '.', ''), '/', ''), '-', ''), ' ', ''
-        ) AS cnpj_normalizado
-      FROM dctf_declaracoes d
-      LEFT JOIN clientes c ON d.cliente_id = c.id
-      WHERE (
-        TRIM(d.periodo_apuracao) = ?
-        OR TRIM(d.periodo_apuracao) = ?
-      )
-      AND (c.id IS NOT NULL OR d.cnpj IS NOT NULL)
-        -- Cliente fora da carteira sai da conferência. A forma "IS NULL OR
-        -- ativo" preserva a declaração que não casou com nenhum cliente:
-        -- um "c.ativo = 1" seco faria este LEFT JOIN virar INNER.
-      AND (c.id IS NULL OR c.ativo = 1)
-      -- Qualquer tipo de declaração conta como "tem DCTF" (Original, Retificadora, etc.)
-      `,
-      [periodoSql, competencia]
-    );
-    
-    const cnpjsComDCTF = new Set(
-      dctfsComCNPJ
-        .map(r => (r.cnpj_normalizado || '').replace(/\D/g, ''))
-        .filter(cnpj => cnpj.length >= 11) as string[]
-    );
-    
-    console.log(`[Conferência Módulo 1] ✅ Clientes COM DCTF: ${cnpjsComDCTF.size}`);
-    
-    // 3. Filtrar clientes SEM DCTF
-    // IMPORTANTE: Considerar apenas clientes "Matriz", excluir "Filial"
-    const vencimento = calcularVencimento(ano, mes);
-    // Dias de CALENDÁRIO, via utilitário compartilhado. A conta feita aqui à
-    // mão comparava instantes e devolvia "1 dia vencido" no próprio dia do
-    // vencimento — ver diferencaEmDias em conferences/utils/dateUtils.
-    const diasAteVencimento = diferencaEmDias(vencimento);
-    
-    const clientesSemDCTF: ClienteSemDCTFVigente[] = todosClientes
-      .filter((cliente: ICliente) => {
-        // Excluir clientes "Filial" - apenas "Matriz" tem obrigatoriedade
-        const tipoEmpresa = (cliente as any).tipo_empresa || (cliente as any).tipoEmpresa;
-        if (tipoEmpresa === 'Filial') {
-          return false;
-        }
-        
-        const cnpjNormalizado = normalizarCNPJ(cliente.cnpj_limpo);
-        if (!cnpjNormalizado) return false;
-        return !cnpjsComDCTF.has(cnpjNormalizado);
-      })
-      .map((cliente: ICliente) => {
-        const severidade: 'high' | 'medium' | 'low' = 
-          diasAteVencimento < 0 ? 'high' : 
-          diasAteVencimento <= 5 ? 'high' : 
-          'medium';
-        
-        return {
-          id: randomUUID(),
-          cnpj: cliente.cnpj_limpo || '',
-          razao_social: cliente.razao_social || '',
-          regime_tributario: (cliente as any).regime_tributario ?? null,
-          competencia_vigente: competencia,
-          vencimento: vencimento.toISOString(),
-          diasAteVencimento,
-          severidade,
-          mensagem: `Cliente sem DCTF na competência ${competencia}. Verificar se houve movimento para o mês seguinte.`,
-        };
-      });
-    
-    console.log(`[Conferência Módulo 1] ⚠️ Clientes SEM DCTF: ${clientesSemDCTF.length}`);
-    
-    return clientesSemDCTF;
-  } catch (error: any) {
-    console.error('[Conferência Módulo 1] ❌ Erro:', error);
-    throw error;
-  }
-}
-

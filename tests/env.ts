@@ -18,6 +18,16 @@
 import * as dotenv from 'dotenv';
 import * as path from 'path';
 
+/**
+ * FUSO FIXO — America/Sao_Paulo, o mesmo do servidor de produção.
+ * Sem isto, teste que monta `new Date(2026, 6, 31, ...)` (hora local) muda de
+ * resultado conforme a máquina: passava aqui e quebrava num CI em UTC. O
+ * jest.config.js também fixa (vale para os workers); aqui garante para quem
+ * roda o arquivo de setup por outro caminho. Os testes de data devem, ainda
+ * assim, usar instantes explícitos (com offset -03:00).
+ */
+process.env.TZ = 'America/Sao_Paulo';
+
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
 /**

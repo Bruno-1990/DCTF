@@ -3,6 +3,7 @@ import { DashboardMetricsService } from "./DashboardMetricsService";
 import { buildAdminDashboardRequirements } from "./AdminDashboardRequirements";
 import { buildAdminDashboardArchitecture } from "./AdminDashboardArchitecture";
 import { DCTF } from "../models/DCTF";
+import { carregarFiltroInativos } from "./conferences/dados/baseConferencia";
 
 const dctfModel = new DCTF();
 
@@ -24,8 +25,14 @@ export interface BuildAdminDashboardSnapshotOptions {
   records: DashboardDCTFRecord[];
 }
 
+/**
+ * Declarações para o painel antigo e os relatórios (gerencial, conferência,
+ * pendentes). Declarações de cliente INATIVO (coletadas porque a procuração
+ * continuou ativa no e-CAC) ficam de fora — mesma regra das conferências
+ * (criarFiltroInativos: CNPJ inativo, ou raiz só de clientes inativos).
+ */
 export async function fetchAllAdminDashboardRecords(): Promise<DashboardDCTFRecord[]> {
-  const allDeclarations = await dctfModel.findAll();
+  const [allDeclarations, ehInativo] = await Promise.all([dctfModel.findAll(), carregarFiltroInativos()]);
   if (!allDeclarations.success || !allDeclarations.data) {
     return [];
   }
@@ -34,7 +41,7 @@ export async function fetchAllAdminDashboardRecords(): Promise<DashboardDCTFReco
     .map(mapToDashboardRecord)
     .map(record => ({ record, periodInfo: parseRecordPeriod(record.period) }))
     .filter((entry): entry is { record: DashboardDCTFRecord; periodInfo: { year: number; month: number } } =>
-      Boolean(entry.record.identification) && entry.periodInfo !== null
+      Boolean(entry.record.identification) && entry.periodInfo !== null && !ehInativo(entry.record.identification)
     )
     .map(entry => entry.record);
 

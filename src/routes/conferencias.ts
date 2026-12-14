@@ -1,19 +1,11 @@
 import { Router } from 'express';
-import { ConferenciaController } from '../controllers/ConferenciaController';
-import { gerarResumoConferencias } from '../services/conferences/ConferenceModulesService';
+import { errosQueImpedem, gerarResumoConferencias } from '../services/conferences/ConferenceModulesService';
 import EmailService from '../services/EmailService';
 import { requireAdmin } from '../middleware/requireAdmin';
 
 const router = Router();
-const controller = new ConferenciaController();
 
 const DOMINIO_EMAIL = '@central-rnc.com.br';
-
-// GET /api/conferencias/resumo?cnpj=&clienteId=&inicio=YYYY-MM&fim=YYYY-MM
-router.get('/resumo', (req, res) => controller.resumo(req, res));
-
-// GET /api/conferencias/detalhe?cnpj=&competencia=YYYY-MM
-router.get('/detalhe', (req, res) => controller.detalhe(req, res));
 
 // GET /api/conferencias/summary - Novo resumo modular de conferências
 router.get('/summary', async (req, res) => {
@@ -55,7 +47,19 @@ router.post('/send-email-sem-dctf-com-movimento', requireAdmin, async (req, res)
     }
 
     const summary = await gerarResumoConferencias();
-    const clientes = summary?.modulos?.clientesSemDCTFComMovimento ?? [];
+    // Falha de carga (ou do próprio card) aborta: e-mail com lista vazia diria
+    // "ninguém pendente" quando na verdade os dados não foram lidos.
+    const impedimentos = errosQueImpedem(summary, ['clientesSemDCTFComMovimento']);
+    if (impedimentos.length) {
+      res.status(503).json({
+        success: false,
+        error: 'Dados indisponíveis — e-mail NÃO enviado',
+        message: impedimentos.map((e) => `${e.modulo}: ${e.mensagem}`).join('; '),
+        erros: impedimentos,
+      });
+      return;
+    }
+    const clientes = summary.modulos.clientesSemDCTFComMovimento;
 
     const htmlContent = EmailService.generateSemDCTFComMovimentoEmailHTML(clientes);
     await EmailService.sendEmail({

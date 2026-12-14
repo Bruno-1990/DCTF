@@ -4,9 +4,6 @@ import { HostDadosController } from '../controllers/HostDadosController';
 const router = Router();
 const controller = new HostDadosController();
 
-// GET /api/host-dados/obrigacoes?ano=YYYY&mes=MM
-router.get('/obrigacoes', (req, res) => controller.verificarObrigacoes(req, res));
-
 // GET /api/host-dados/cliente/:cnpj?ano=YYYY&mes=MM
 router.get('/cliente/:cnpj', (req, res) => controller.listarPorCliente(req, res));
 

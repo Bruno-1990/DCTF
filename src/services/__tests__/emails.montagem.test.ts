@@ -122,6 +122,32 @@ describe('Clientes com movimento e sem DCTF', () => {
     const html = EmailService.generateSemDCTFComMovimentoEmailHTML([]);
     expect(html).toContain('Nenhum cliente nesta situação');
   });
+  it('oculta "Movimento em" quando é a própria competência', () => {
+    const html = EmailService.generateSemDCTFComMovimentoEmailHTML([cli()]);
+    expect(html).not.toContain('Movimento em');
+    const outro = EmailService.generateSemDCTFComMovimentoEmailHTML([cli({ competencia_movimento: '06/2026' })]);
+    expect(outro).toContain('Movimento em');
+  });
+
+  it('marca com selo "requer análise" o item que precisa de conferência', () => {
+    const html = EmailService.generateSemDCTFComMovimentoEmailHTML([
+      cli({ requerAnalise: true, motivoAnalise: 'Movimento só contábil (CTB) no mês' }),
+      cli({ razao_social: 'DELTA LTDA' }),
+    ]);
+    expect(html.match(/>requer análise</g)).toHaveLength(1);
+    expect(html).toContain('Movimento só contábil (CTB) no mês');
+    expect(html).toContain('Requer análise');
+  });
+
+  it('coleta do e-CAC até o vencimento também leva o selo (mesma regra do card e do relatório)', () => {
+    const html = EmailService.generateSemDCTFComMovimentoEmailHTML([
+      cli({ requerAnalise: false, coletaAteOVencimento: true, motivoAnalise: null }),
+      cli({ razao_social: 'DELTA LTDA', requerAnalise: false, coletaAteOVencimento: false }),
+    ]);
+    expect(html.match(/>requer análise</g)).toHaveLength(1);
+    expect(html).toContain('Coleta do e-CAC terminou até o vencimento.');
+    expect(html).toMatch(/>1<\/div>\s*<div[^>]*>Requer análise</); // resumo conta os 2 critérios
+  });
 });
 
 describe('Aviso REOA', () => {

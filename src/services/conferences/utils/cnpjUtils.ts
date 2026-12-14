@@ -14,6 +14,15 @@ export function normalizarCNPJ(cnpj: string | null | undefined): string | null {
 }
 
 /**
+ * Raiz do CNPJ (8 primeiros dígitos) — identifica a empresa, juntando matriz
+ * e filiais. Devolve null para o que não é CNPJ de 14 dígitos (ex.: CPF).
+ */
+export function raizCNPJ(cnpj: string | null | undefined): string | null {
+  const limpo = normalizarCNPJ(cnpj);
+  return limpo && limpo.length === 14 ? limpo.slice(0, 8) : null;
+}
+
+/**
  * Formata CNPJ para exibição (XX.XXX.XXX/XXXX-XX)
  */
 export function formatarCNPJ(cnpj: string | null | undefined): string {

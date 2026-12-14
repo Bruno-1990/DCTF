@@ -280,7 +280,21 @@ export class EmailService {
       return vs.length === 1 ? (vs[0] as string) : null;
     };
     const compObrig = unico('competencia_obrigacao');
-    const compMov = unico('competencia_movimento');
+    // Desde a correção da regra o movimento é do MESMO mês da competência: aí
+    // "Movimento em" só repete a competência e some (contexto e coluna).
+    const movIgualCompetencia = clientes.every(
+      (c) => (c.competencia_movimento ?? '').toString().trim() === (c.competencia_obrigacao ?? '').toString().trim(),
+    );
+    const compMov = movIgualCompetencia ? null : unico('competencia_movimento');
+    const ocultarColunaMov = movIgualCompetencia || !!compMov;
+    // "Conferir antes de cobrar": a mesma regra do card e do relatório —
+    // requer análise OU a coleta do e-CAC terminou até o vencimento.
+    const aConferir = (c: any): boolean => c.requerAnalise === true || c.coletaAteOVencimento === true;
+    const motivoConferir = (c: any): string =>
+      c.motivoAnalise ?? (c.coletaAteOVencimento === true ? 'Coleta do e-CAC terminou até o vencimento.' : '');
+    const qtdAnalise = clientes.filter(aConferir).length;
+    const seloAnalise = (motivo: unknown) =>
+      `<span title="${this.esc(String(motivo ?? ''))}" style="display:inline-block;padding:1px 8px;border-radius:10px;background:${C.ATENCAO_FUNDO};border:1px solid ${C.ATENCAO_BORDA};color:${C.ATENCAO};font-size:11px;font-weight:700;margin-left:4px;">requer análise</span>`;
     const vencUnico = unico('prazoVencimento');
     const diasSet = Array.from(new Set(clientes.map((c) => Number(c.diasAteVencimento ?? 0))));
     const diasUnico = diasSet.length === 1 ? (diasSet[0] as number) : null;
@@ -304,7 +318,7 @@ export class EmailService {
       { titulo: 'Cliente' },
       { titulo: 'Regime' },
       ...(compObrig ? [] : [{ titulo: 'Competência' }]),
-      ...(compMov ? [] : [{ titulo: 'Movimento em' }]),
+      ...(ocultarColunaMov ? [] : [{ titulo: 'Movimento em' }]),
       { titulo: 'Tipos de movimento' },
       { titulo: 'Movimentações', num: true },
       ...(vencUnico ? [] : [{ titulo: 'Vencimento' }]),
@@ -312,15 +326,23 @@ export class EmailService {
 
     const linhas = clientes
       .map((c, i) => {
+        // Débito declarado nas últimas competências também é indício de
+        // obrigação (a FPG do SCI é incompleta) — aparece como etiqueta própria.
+        const debito = c.debitoRecenteNaDCTF === true
+          ? tag(this.esc(`Débito declarado${c.competenciaDebitoRecente ? ` (${c.competenciaDebitoRecente})` : ''}`))
+          : '';
         const tipos =
-          (c.tipos_movimento || []).map((t: string) => tag(this.esc(rotuloTipo(t)))).join('') || '—';
-        const nomeCliente = `${this.esc(c.razao_social) || '—'}<div style="font-size:11.5px;color:${C.APAGADO};margin-top:1px;">${this.formatCnpjForEmail(c.cnpj)}</div>`;
+          (c.tipos_movimento || []).map((t: string) => tag(this.esc(rotuloTipo(t)))).join('') + debito || '—';
+        const analise = aConferir(c)
+          ? `<div style="font-size:11.5px;color:${C.ATENCAO};margin-top:2px;">${seloAnalise(motivoConferir(c))} ${this.esc(motivoConferir(c))}</div>`
+          : '';
+        const nomeCliente = `${this.esc(c.razao_social) || '—'}<div style="font-size:11.5px;color:${C.APAGADO};margin-top:1px;">${this.formatCnpjForEmail(c.cnpj)}</div>${analise}`;
         return `
             <tr>
               ${celula(nomeCliente, { principal: true, indice: i })}
               ${celula(c.regime_tributario ? this.esc(String(c.regime_tributario)) : '—', { indice: i })}
               ${compObrig ? '' : celula(this.esc(c.competencia_obrigacao) || '—', { indice: i })}
-              ${compMov ? '' : celula(this.esc(c.competencia_movimento) || '—', { indice: i })}
+              ${ocultarColunaMov ? '' : celula(this.esc(c.competencia_movimento) || '—', { indice: i })}
               ${celula(tipos, { indice: i })}
               ${celula(Number(c.total_movimentacoes ?? 0).toLocaleString('pt-BR'), {
                 num: true,
@@ -339,6 +361,7 @@ export class EmailService {
       contexto,
       resumo: [
         { label: 'Clientes', valor: String(clientes.length), alerta: clientes.length > 0 },
+        ...(qtdAnalise > 0 ? [{ label: 'Requer análise', valor: String(qtdAnalise) }] : []),
         { label: 'Movimentações', valor: totalMov.toLocaleString('pt-BR') },
         ...(diasUnico !== null
           ? [{ label: 'Prazo', valor: textoDias(diasUnico), alerta: vencido }]

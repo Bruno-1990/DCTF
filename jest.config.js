@@ -1,3 +1,6 @@
+// Fuso fixo nos testes (o do servidor de produção). Ver tests/env.ts.
+process.env.TZ = 'America/Sao_Paulo';
+
 module.exports = {
   preset: 'ts-jest',
   testEnvironment: 'node',

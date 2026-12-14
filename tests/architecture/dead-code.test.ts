@@ -208,6 +208,26 @@ describe('Arquitetura — sem código morto', () => {
     expect(orfaos).toEqual([]);
   });
 
+  it('endpoints aposentados por falta de consumidor não voltam (12/2026)', () => {
+    // Removidos depois de provar não-uso (grep no repo e nos outros projetos de
+    // D:\aplicativos): /api/host-dados/obrigacoes, /api/conferencias/resumo e
+    // /detalhe (liam vw_dctf_competencia via SupabaseAdapter) e /api/conferences
+    // (duplicava /api/conferencias/summary).
+    const removidos = [
+      'src/services/ConferenciaService.ts',
+      'src/controllers/ConferenciaController.ts',
+      'src/controllers/ConferenceController.ts',
+      'src/routes/conferences.ts',
+    ].filter((f) => fs.existsSync(path.join(ROOT, f)));
+    expect(removidos).toEqual([]);
+    const rotas = [
+      stripComments(read(path.join(SRC, 'routes', 'host-dados.ts'))),
+      stripComments(read(path.join(SRC, 'routes', 'conferencias.ts'))),
+      stripComments(read(path.join(SRC, 'server.ts'))),
+    ].join('\n');
+    expect(rotas).not.toMatch(/['"]\/obrigacoes['"]|['"]\/resumo['"]|['"]\/detalhe['"]|\/api\/conferences['"]/);
+  });
+
   it('todo teste (backend e frontend) importa apenas arquivos que existem', () => {
     // Cada teste resolve `@/` contra a própria árvore: tests/ e src/ → src; frontend → frontend/src.
     const suites: Array<[string[], string]> = [

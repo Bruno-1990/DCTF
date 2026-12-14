@@ -23,8 +23,10 @@ import {
   mapToDashboardRecord,
 } from '../AdminDashboardService';
 import { getConferenceSummary } from '../AdminDashboardConferenceService';
-import { gerarResumoConferencias } from '../conferences/ConferenceModulesService';
+import { errosQueImpedem, gerarResumoConferencias } from '../conferences/ConferenceModulesService';
+import { classificarCnpjsConferencia, grupoDoItem, GrupoConferencia } from '../conferences/regras/totais';
 import { HostDadosObrigacaoService } from '../HostDadosObrigacaoService';
+import { calcularCompetenciaVigente } from '../conferences/utils/dateUtils';
 import { Cliente } from '../../models/Cliente';
 import { DCTF } from '../../models/DCTF';
 
@@ -277,61 +279,124 @@ export class ReportDataFactory {
   }
 
   private static async buildDctfData(filters: ReportFilterOptions): Promise<ReportDataEnvelope<DCTFReportData>> {
-    const today = new Date();
-    const currentMonth = today.getMonth() + 1;
-    const currentYear = today.getFullYear();
-    const competenciaMonth = currentMonth === 1 ? 12 : currentMonth - 1;
-    const competenciaYear = currentMonth === 1 ? currentYear - 1 : currentYear;
-    const competenciaVigente = `${String(competenciaMonth).padStart(2, '0')}/${competenciaYear}`;
-    // Movimento que gera obrigação: mês anterior à competência (igual à lógica da conferência "sem DCTF com movimento")
-    const mesMovimento = competenciaMonth === 1 ? 12 : competenciaMonth - 1;
-    const anoMovimento = competenciaMonth === 1 ? competenciaYear - 1 : competenciaYear;
-
+    // Competência vigente no fuso de São Paulo (mesmo utilitário do summary).
+    const vigente = calcularCompetenciaVigente(new Date());
+    const competenciaVigente = vigente.competencia;
+    // Movimento do MESMO mês da competência (fato gerador da competência X é o
+    // movimento de X) — a mesma regra do card "sem DCTF com movimento".
     const hostDados = new HostDadosObrigacaoService();
     const [clientesResult, resumoConferencia, movimentacaoMes] = await Promise.all([
       clienteModel.findAll(),
       gerarResumoConferencias(),
-      hostDados.listarMovimentacaoPorCompetenciaPorCliente(anoMovimento, mesMovimento),
+      hostDados.listarMovimentacaoPorCompetenciaPorCliente(vigente.ano, vigente.mes),
     ]);
 
-    const clientes = clientesResult.success && clientesResult.data ? clientesResult.data : [];
-    const { clientesDispensadosDCTF, clientesSemDCTFComMovimento, clientesSemDCTFVigente, dctfsForaDoPrazo, dctfsPeriodoInconsistente } =
-      resumoConferencia.modulos;
+    // Falha de carga/módulo: aborta — relatório com "OK" para todo mundo
+    // porque os dados não foram lidos seria pior que nenhum relatório.
+    const impedimentos = errosQueImpedem(resumoConferencia, [
+      'clientesSemDCTFVigente',
+      'clientesSemDCTFComMovimento',
+      'dctfsForaDoPrazo',
+      'clientesDispensadosDCTF',
+      'competenciasAnterioresVencidas',
+    ]);
+    if (impedimentos.length) {
+      throw new Error(
+        `Relatório DCTF não gerado: dados indisponíveis (${impedimentos.map((e) => `${e.modulo}: ${e.mensagem}`).join('; ')}).`,
+      );
+    }
 
-    const setOkDispensados = new Set<string>();
-    const mapDescricaoOk = new Map<string, string>();
+    // clienteModel.findAll() já traz só clientes ATIVOS (ativo = 1): inativo
+    // não aparece no relatório mesmo com DCTF coletada pela procuração.
+    // Falha ao ler o cadastro: aborta (relatório vazio pareceria "sem clientes").
+    if (!clientesResult.success || !clientesResult.data) {
+      throw new Error(
+        `Relatório DCTF não gerado: falha ao carregar o cadastro de clientes (${clientesResult.error ?? 'erro desconhecido'}).`,
+      );
+    }
+    const clientes = clientesResult.data;
+    const {
+      clientesDispensadosDCTF,
+      clientesSemDCTFComMovimento,
+      clientesSemDCTFVigente,
+      dctfsForaDoPrazo,
+      competenciasAnterioresVencidas,
+    } = resumoConferencia.modulos;
+
+    const mapDescricaoDispensa = new Map<string, string>();
     for (const item of clientesDispensadosDCTF) {
       const norm = this.normalizarCnpj(item.cnpj);
       if (norm) {
-        setOkDispensados.add(norm);
-        mapDescricaoOk.set(norm, item.mensagem || 'Dispensado - Original sem movimento (obrigação retorna quando houver movimentação).');
+        mapDescricaoDispensa.set(norm, item.mensagem || 'Dispensado - Original sem movimento (obrigação retorna quando houver movimentação).');
       }
     }
 
-    const mapRevisar = new Map<string, string>();
+    // STATUS = a MESMA classificação dos totais do painel (regras/totais.ts):
+    //  firme (omissa/entregue com atraso) → REVISAR;
+    //  a conferir (requerAnalise / coletaAteOVencimento) → A_CONFERIR;
+    //  vigente ainda no prazo, sem marcador → A_VENCER;
+    //  nada disso → OK (dispensado ou sem pendência).
+    const { grupoPorCnpj } = classificarCnpjsConferencia({
+      semDCTFVigente: clientesSemDCTFVigente,
+      competenciasAnteriores: competenciasAnterioresVencidas ?? [],
+      foraDoPrazo: dctfsForaDoPrazo,
+    });
+
+    // Descrição: o texto do item que JUSTIFICA o grupo do cliente (o primeiro
+    // encontrado nesta ordem). O card "com movimento" é um recorte da vigente
+    // (mesmos clientes, mesma competência) e tem o texto mais rico (motivo/
+    // evidências) — vem primeiro.
+    const descricoes = new Map<string, Partial<Record<GrupoConferencia, string>>>();
+    const anotar = (cnpj: string, grupo: GrupoConferencia, texto: string) => {
+      const norm = this.normalizarCnpj(cnpj);
+      if (!norm) return;
+      const d = descricoes.get(norm) ?? {};
+      if (!d[grupo]) d[grupo] = texto;
+      descricoes.set(norm, d);
+    };
+    // Grupo de cada item pela MESMA função da classificação (grupoDoItem):
+    // a descrição escolhida nunca contradiz o status.
+    const obsConferir = (i: { motivoAnalise: string | null; coletaAteOVencimento: boolean }) =>
+      i.motivoAnalise ?? (i.coletaAteOVencimento ? 'Coleta do e-CAC terminou até o vencimento.' : '');
+    const aVencerTexto = (comp: string, dias: number | null) =>
+      `A vencer — sem DCTF na competência ${comp}${dias !== null ? `; vence em ${dias} dia(s)` : ''}.`;
+
     for (const item of clientesSemDCTFComMovimento) {
-      const norm = this.normalizarCnpj(item.cnpj);
-      if (norm && !setOkDispensados.has(norm)) {
-        mapRevisar.set(norm, 'Cliente sem DCTF mas com movimento no mês anterior. Precisam enviar a declaração.');
-      }
+      const g = grupoDoItem(item, 'vigente');
+      anotar(
+        item.cnpj,
+        g,
+        g === 'firme'
+          ? `Cliente sem DCTF na competência ${item.competencia_obrigacao} (${item.motivo}). Precisa enviar a declaração.`
+          : g === 'aConferir'
+            ? `A conferir — sem DCTF na competência ${item.competencia_obrigacao}: ${obsConferir(item) || item.motivo}`
+            : `${aVencerTexto(item.competencia_obrigacao, item.diasParaVencer)} Evidência: ${item.motivo}.`,
+      );
     }
     for (const item of clientesSemDCTFVigente) {
-      const norm = this.normalizarCnpj(item.cnpj);
-      if (norm && !setOkDispensados.has(norm) && !mapRevisar.has(norm)) {
-        mapRevisar.set(norm, item.mensagem || 'Cliente sem DCTF na competência vigente. Verificar se houve movimento.');
-      }
+      const g = grupoDoItem(item, 'vigente');
+      anotar(
+        item.cnpj,
+        g,
+        g === 'firme'
+          ? item.mensagem || 'Cliente sem DCTF na competência vigente.'
+          : g === 'aConferir'
+            ? `A conferir — ${item.mensagem} ${obsConferir(item)}`.trim()
+            : aVencerTexto(item.competencia_vigente, item.diasParaVencer),
+      );
+    }
+    for (const item of competenciasAnterioresVencidas ?? []) {
+      const g = grupoDoItem(item, 'anterior');
+      anotar(
+        item.cnpj,
+        g,
+        g === 'aConferir'
+          ? `A conferir — ${item.mensagem} ${obsConferir(item)}`.trim()
+          : item.mensagem || `Sem DCTF na competência ${item.competencia} (prazo vencido).`,
+      );
     }
     for (const item of dctfsForaDoPrazo) {
-      const norm = this.normalizarCnpj(item.cnpj);
-      if (norm && !setOkDispensados.has(norm) && !mapRevisar.has(norm)) {
-        mapRevisar.set(norm, item.mensagem || 'DCTF enviada fora do prazo.');
-      }
-    }
-    for (const item of dctfsPeriodoInconsistente) {
-      const norm = this.normalizarCnpj(item.cnpj);
-      if (norm && !setOkDispensados.has(norm) && !mapRevisar.has(norm)) {
-        mapRevisar.set(norm, item.mensagem || 'DCTF com período inconsistente.');
-      }
+      anotar(item.cnpj, grupoDoItem(item, 'foraDoPrazo'), item.mensagem || 'DCTF enviada fora do prazo.');
     }
 
     const mapMovimentacao = new Map<string, { tipos: string[]; total: number }>();
@@ -344,15 +409,23 @@ export class ReportDataFactory {
         });
       }
     }
+    // Preferência: o movimento do próprio item do módulo (casado pela raiz do
+    // CNPJ — inclui o lançado na filial), que é o mesmo que gerou a pendência.
+    for (const item of clientesSemDCTFComMovimento) {
+      const norm = this.normalizarCnpj(item.cnpj);
+      if (norm) {
+        mapMovimentacao.set(norm, { tipos: item.tipos_movimento ?? [], total: item.total_movimentacoes ?? 0 });
+      }
+    }
 
     const items: DCTFConferenciaReportItem[] = clientes.map((cliente) => {
       const cnpjNorm = this.normalizarCnpj(cliente.cnpj_limpo);
-      const isDispensado = cnpjNorm ? setOkDispensados.has(cnpjNorm) : false;
-      const revisarMsg = cnpjNorm ? mapRevisar.get(cnpjNorm) : undefined;
-      const statusDctf: 'OK' | 'REVISAR' = isDispensado ? 'OK' : revisarMsg ? 'REVISAR' : 'OK';
-      const descricao = isDispensado
-        ? (cnpjNorm ? mapDescricaoOk.get(cnpjNorm) : null) ?? 'Dispensado - Original sem movimento (obrigação retorna quando houver movimentação).'
-        : revisarMsg ?? 'Sem pendências na competência vigente.';
+      const grupo = cnpjNorm ? grupoPorCnpj.get(cnpjNorm) : undefined;
+      const statusDctf: DCTFConferenciaReportItem['statusDctf'] =
+        grupo === 'firme' ? 'REVISAR' : grupo === 'aConferir' ? 'A_CONFERIR' : grupo === 'aVencer' ? 'A_VENCER' : 'OK';
+      const textoGrupo = cnpjNorm && grupo ? descricoes.get(cnpjNorm)?.[grupo] : undefined;
+      const dispensa = cnpjNorm ? mapDescricaoDispensa.get(cnpjNorm) : undefined;
+      const descricao = textoGrupo ?? dispensa ?? 'Sem pendências na competência vigente.';
 
       const mov = cnpjNorm ? mapMovimentacao.get(cnpjNorm) : undefined;
       const tiposMovimento = mov?.tipos ?? [];

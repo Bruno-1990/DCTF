@@ -20,7 +20,6 @@ import flagsRoutes from './routes/flags';
 import adminDashboardRoutes from './routes/admin-dashboard';
 import receitaRoutes from './routes/receita';
 import conferenciasRoutes from './routes/conferencias';
-import conferencesRoutes from './routes/conferences';
 import situacaoFiscalRoutes from './routes/situacao-fiscal';
 import participacaoSitfRoutes from './routes/participacao-sitf';
 import hostDadosRoutes from './routes/host-dados';
@@ -208,7 +207,6 @@ class Server {
 
     this.app.use('/api/receita', receitaLimiter, receitaRoutes);
     this.app.use('/api/conferencias', conferenciasRoutes);
-    this.app.use('/api/conferences', conferencesRoutes);
     this.app.use('/api/situacao-fiscal', sitfLimiter, situacaoFiscalRoutes);
     this.app.use('/api/participacao-sitf', participacaoSitfRoutes);
     this.app.use('/api/host-dados', hostDadosRoutes);

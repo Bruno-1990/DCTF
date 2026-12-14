@@ -27,6 +27,16 @@ const HEADER_BG = 'FF538DD5';
 const HEADER_TEXT = 'FFFFFFFF';
 const DCTF_OK_FILL = 'FFC6EFCE';      // verde claro
 const DCTF_REVISAR_FILL = 'FFFFF2CC'; // amarelo claro
+const DCTF_A_CONFERIR_FILL = 'FFDDEBF7'; // azul claro
+const DCTF_A_VENCER_FILL = 'FFEDEDED'; // cinza claro
+
+/** Legenda das cores do relatório DCTF (aba "Legenda"). */
+const DCTF_LEGENDA: Array<{ status: string; cor: string; descricao: string }> = [
+  { status: 'OK', cor: DCTF_OK_FILL, descricao: 'Sem pendência na competência (inclui dispensados por "sem movimento").' },
+  { status: 'REVISAR', cor: DCTF_REVISAR_FILL, descricao: 'Pendência firme: competência vencida sem DCTF ou DCTF entregue fora do prazo.' },
+  { status: 'A_CONFERIR', cor: DCTF_A_CONFERIR_FILL, descricao: 'Conferir antes de cobrar (requer análise, ou a coleta do e-CAC terminou até o vencimento).' },
+  { status: 'A_VENCER', cor: DCTF_A_VENCER_FILL, descricao: 'Sem DCTF na competência vigente, ainda dentro do prazo.' },
+];
 const LIGHT_BORDER = { style: 'thin' as const, color: { argb: 'FFD9D9D9' } };
 
 export class ReportXlsxService {
@@ -70,7 +80,7 @@ export class ReportXlsxService {
       const row = worksheet.addRow(rowData);
       row.height = rowHeight;
       const statusDctf = isDctf && rowData && typeof rowData === 'object' && 'statusDctf' in rowData ? (rowData as { statusDctf?: string }).statusDctf : undefined;
-      const rowFill = isDctf && statusDctf === 'OK' ? DCTF_OK_FILL : isDctf && statusDctf === 'REVISAR' ? DCTF_REVISAR_FILL : undefined;
+      const rowFill = isDctf ? DCTF_LEGENDA.find((l) => l.status === statusDctf)?.cor : undefined;
       row.eachCell((cell, colNumber) => {
         const isRazaoSocial = isDctf && razaoSocialColIndex > 0 && colNumber === razaoSocialColIndex;
         const isDescricao = isDctf && descricaoColIndex > 0 && colNumber === descricaoColIndex;
@@ -89,6 +99,19 @@ export class ReportXlsxService {
     });
 
     this.autoFitColumns(worksheet, schema.columns);
+
+    if (isDctf) {
+      const legenda = workbook.addWorksheet('Legenda');
+      legenda.columns = [
+        { header: 'Status DCTF', key: 'status', width: 16 },
+        { header: 'Significado', key: 'descricao', width: 90 },
+      ];
+      legenda.getRow(1).font = { bold: true, name: 'Calibri' };
+      for (const l of DCTF_LEGENDA) {
+        const row = legenda.addRow({ status: l.status, descricao: l.descricao });
+        row.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: l.cor } };
+      }
+    }
 
     const buffer = await workbook.xlsx.writeBuffer();
     return Buffer.from(buffer);

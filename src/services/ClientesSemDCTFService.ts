@@ -15,6 +15,7 @@ import { createSupabaseAdapter } from './SupabaseAdapter';
 
 const supabaseAdmin = createSupabaseAdapter() as any;
 import { ApiResponse } from '../types';
+import { calcularCompetenciaVigente, calcularDiasAteVencimento, calcularVencimento } from './conferences/utils/dateUtils';
 
 export interface ClienteSemDCTF {
   id: string;
@@ -54,47 +55,17 @@ export class ClientesSemDCTFService {
     month: number;
     year: number;
   } {
-    const currentMonth = today.getMonth() + 1;
-    const currentYear = today.getFullYear();
-    
-    // Competência vigente é o mês anterior
-    const competenciaMonth = currentMonth === 1 ? 12 : currentMonth - 1;
-    const competenciaYear = currentMonth === 1 ? currentYear - 1 : currentYear;
-    
-    const competencia = `${String(competenciaMonth).padStart(2, '0')}/${competenciaYear}`;
-    const competenciaSQL = `${competenciaYear}-${String(competenciaMonth).padStart(2, '0')}`;
-    
-    return {
-      competencia,
-      competenciaSQL,
-      month: competenciaMonth,
-      year: competenciaYear,
-    };
+    // Utilitário único: conferences/utils/dateUtils.
+    const c = calcularCompetenciaVigente(today);
+    return { competencia: c.competencia, competenciaSQL: c.periodoSql, month: c.mes, year: c.ano };
   }
 
   /**
-   * Calcula o prazo de vencimento conforme IN RFB 2.248/2025:
-   * Último dia útil do mês seguinte ao fato gerador
+   * Vencimento: último dia útil do mês seguinte (fins de semana e feriados
+   * nacionais) — utilitário único de conferences/utils/dateUtils.
    */
   private calcularPrazoVencimento(year: number, month: number): Date {
-    // Mês seguinte ao fato gerador
-    const nextMonth = month === 12 ? 1 : month + 1;
-    const nextYear = month === 12 ? year + 1 : year;
-    
-    // Último dia do mês seguinte
-    const lastDayOfMonth = new Date(nextYear, nextMonth, 0).getDate();
-    let dueDate = new Date(Date.UTC(nextYear, nextMonth - 1, lastDayOfMonth, 12, 0, 0, 0));
-    
-    // Ajustar para o último dia útil (não pode ser sábado ou domingo)
-    let dayOfWeek = dueDate.getUTCDay(); // 0 = domingo, 6 = sábado
-    
-    // Retroceder até encontrar um dia útil (segunda a sexta)
-    while (dayOfWeek === 0 || dayOfWeek === 6) {
-      dueDate.setUTCDate(dueDate.getUTCDate() - 1);
-      dayOfWeek = dueDate.getUTCDay();
-    }
-    
-    return dueDate;
+    return calcularVencimento(year, month);
   }
 
   /**
@@ -109,9 +80,8 @@ export class ClientesSemDCTFService {
       const prazoVencimento = this.calcularPrazoVencimento(year, month);
       const prazoVencimentoISO = prazoVencimento.toISOString();
       
-      const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-      const prazoStart = new Date(prazoVencimento.getFullYear(), prazoVencimento.getMonth(), prazoVencimento.getDate());
-      const diasAteVencimento = Math.floor((prazoStart.getTime() - todayStart.getTime()) / (1000 * 60 * 60 * 24));
+      // Dias de calendário no fuso de São Paulo (independe do fuso do servidor).
+      const diasAteVencimento = calcularDiasAteVencimento(year, month, today);
 
       console.log('[ClientesSemDCTF] 🔍 Verificando clientes sem DCTF:', {
         competencia,

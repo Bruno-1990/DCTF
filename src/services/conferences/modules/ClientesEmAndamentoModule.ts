@@ -1,15 +1,28 @@
 /**
- * MÓDULO: DCTFs Em Andamento
+ * MÓDULO: DCTFs Em Andamento (INFORMATIVO — não soma pendência)
  *
- * Objetivo: Listar todas as DCTFs com situação "Em andamento" (uma linha por declaração).
+ * Declarações com situação "Em andamento" (rascunho/processamento no e-CAC):
+ *  - só das últimas 12 competências;
+ *  - some quando já existe declaração transmitida (Ativa) para o mesmo
+ *    CNPJ + período — o rascunho é resíduo, a obrigação já foi cumprida;
+ *  - só categoria "Geral" (DCTFWeb mensal);
+ *  - mesmo filtro de cliente dos outros cards (ativo, matriz, não BAIXADA);
+ *    CNPJ fora do cadastro vai para o grupo `foraDoCadastro` do summary;
+ *  - a coluna `status` (sempre 'pendente') não é usada.
  *
- * Fonte de dados: MySQL (tabela dctf_declaracoes)
+ * Fonte de dados: MySQL (dctf_declaracoes) via baseConferencia.
  */
 
-import { executeQuery } from '../../../config/mysql';
+import {
+  BaseConferencia,
+  DEPENDENCIAS_MODULOS,
+  carregarBaseExigindo,
+  classificarCnpj,
+  dentroDasUltimasCompetencias,
+  temDeclaracaoTransmitida,
+} from '../dados/baseConferencia';
+import { isEmAndamento } from '../regras/declaracoes';
 import { formatarCNPJ } from '../utils/cnpjUtils';
-
-const SITUACAO_EM_ANDAMENTO = 'Em andamento';
 
 export interface DCTFEmAndamento {
   id: string;
@@ -19,62 +32,46 @@ export interface DCTFEmAndamento {
   situacao: string | null;
   tipo: string | null;
   data_transmissao: string | null;
+  /** Sempre true: card informativo. */
+  informativo: true;
+  /** Nas listas do summary é sempre false (os de fora do cadastro vão para `foraDoCadastro`). */
+  foraDoCadastro: boolean;
+}
+
+/** Todas as ocorrências, inclusive de CNPJ fora do cadastro (marcadas). */
+export function avaliarDCTFsEmAndamento(base: BaseConferencia): DCTFEmAndamento[] {
+  return base.declaracoes
+    .filter((d) => {
+      if (!d.mensalGeral || !isEmAndamento(d.situacao)) return false;
+      if (d.ano === null || d.mes === null) return false;
+      if (!dentroDasUltimasCompetencias(base, d.ano, d.mes)) return false;
+      if (classificarCnpj(base, d.cnpj).situacao === 'excluido') return false;
+      return !temDeclaracaoTransmitida(base, d.cnpj, { ano: d.ano, mes: d.mes });
+    })
+    .sort((a, b) => a.cnpj.localeCompare(b.cnpj) || a.periodo_apuracao.localeCompare(b.periodo_apuracao) || a.id.localeCompare(b.id))
+    .map((d) => {
+      const cliente = base.clientePorCnpj.get(d.cnpj) ?? null;
+      return {
+        id: d.id,
+        cnpj: formatarCNPJ(d.cnpj),
+        razao_social: cliente?.razao_social ?? null,
+        periodo_apuracao: d.periodo_apuracao || '—',
+        situacao: d.situacao,
+        tipo: d.tipo,
+        data_transmissao: d.data_transmissao ? d.data_transmissao.toISOString() : null,
+        informativo: true as const,
+        foraDoCadastro: !cliente,
+      };
+    });
+}
+
+export function calcularDCTFsEmAndamento(base: BaseConferencia): DCTFEmAndamento[] {
+  return avaliarDCTFsEmAndamento(base).filter((i) => !i.foraDoCadastro);
 }
 
 /**
- * Lista todas as DCTFs em situação "Em andamento" (uma linha por declaração)
+ * Lista as DCTFs "Em andamento" ainda sem declaração transmitida no período.
  */
-export async function listarDCTFsEmAndamento(): Promise<DCTFEmAndamento[]> {
-  try {
-    console.log('[Conferência - Em Andamento] 🔍 Iniciando análise...');
-
-    const rows = await executeQuery<{
-      id: string;
-      cnpj: string;
-      razao_social: string | null;
-      periodo_apuracao: string | null;
-      situacao: string | null;
-      tipo: string | null;
-      data_transmissao: string | null;
-    }>(
-      `
-      SELECT 
-        d.id,
-        d.cnpj,
-        c.razao_social,
-        d.periodo_apuracao,
-        COALESCE(d.situacao, d.status) AS situacao,
-        d.tipo,
-        d.data_transmissao
-      FROM dctf_declaracoes d
-      LEFT JOIN clientes c ON REPLACE(REPLACE(REPLACE(COALESCE(c.cnpj_limpo, ''), '.', ''), '/', ''), '-', '') = REPLACE(REPLACE(REPLACE(COALESCE(d.cnpj, ''), '.', ''), '/', ''), '-', '')
-      WHERE (d.situacao = ? OR d.status = ?)
-        AND d.cnpj IS NOT NULL
-        AND TRIM(d.cnpj) != ''
-        -- Cliente fora da carteira sai da conferência. A forma "IS NULL OR
-        -- ativo" preserva a declaração que não casou com nenhum cliente:
-        -- um "c.ativo = 1" seco faria este LEFT JOIN virar INNER.
-        AND (c.id IS NULL OR c.ativo = 1)
-      ORDER BY d.cnpj, d.periodo_apuracao
-      `,
-      [SITUACAO_EM_ANDAMENTO, SITUACAO_EM_ANDAMENTO]
-    );
-
-    const dctfs: DCTFEmAndamento[] = rows.map((row) => ({
-      id: row.id,
-      cnpj: formatarCNPJ(row.cnpj),
-      razao_social: row.razao_social,
-      periodo_apuracao: row.periodo_apuracao || '—',
-      situacao: row.situacao,
-      tipo: row.tipo,
-      data_transmissao: row.data_transmissao,
-    }));
-
-    console.log(`[Conferência - Em Andamento] 📊 DCTFs em andamento: ${dctfs.length}`);
-
-    return dctfs;
-  } catch (error: any) {
-    console.error('[Conferência - Em Andamento] ❌ Erro:', error);
-    throw error;
-  }
+export async function listarDCTFsEmAndamento(base?: BaseConferencia): Promise<DCTFEmAndamento[]> {
+  return calcularDCTFsEmAndamento(base ?? (await carregarBaseExigindo(DEPENDENCIAS_MODULOS.dctfsEmAndamento)));
 }
