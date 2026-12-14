@@ -12,6 +12,7 @@ import LoadingSpinner from '../components/UI/LoadingSpinner';
 import AgendamentosPanel from '../components/Administracao/AgendamentosPanel';
 import AtualizarParticipacaoSitf from '../components/Clientes/AtualizarParticipacaoSitf';
 import { exportToExcel, formatarValorLegivel } from '../utils/exportExcel';
+import { mensagemErroEnvioEmail } from '../utils/conferencias';
 import {
   ClockIcon,
   ArrowsRightLeftIcon,
@@ -95,6 +96,7 @@ const ComoFunciona: React.FC<{ children: React.ReactNode }> = ({ children }) => 
 
 // A senha é conferida no servidor (POST /api/admin/login). A credencial vale 12 h e acaba ao fechar
 // o navegador; um lote em andamento continua rodando no servidor mesmo se ela vencer.
+
 
 const Administracao: React.FC = () => {
   const navigate = useNavigate();
@@ -993,7 +995,7 @@ const Administracao: React.FC = () => {
         setEmailErrorSemDCTF(result.message || 'Erro ao enviar email');
       }
     } catch (err: any) {
-      setEmailErrorSemDCTF(err.response?.data?.message || err.response?.data?.error || err.message || 'Erro ao enviar email');
+      setEmailErrorSemDCTF(mensagemErroEnvioEmail(err));
     } finally {
       setSendingEmailSemDCTF(false);
     }
